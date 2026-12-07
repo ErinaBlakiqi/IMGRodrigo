@@ -277,12 +277,34 @@ def main():
     r = ahi(u, voxel if len(voxel) > 1 else voxel[0], a.freq, a.rho, a.sigma, a.curl)
 
     import matplotlib.pyplot as plt
-    m = {k: v if v.ndim == 2 else v[..., a.slice if a.slice is not None else v.shape[-1] // 2] for k, v in r.items()}
+
+    m = {
+        k: v if v.ndim == 2 else v[..., a.slice if a.slice is not None else v.shape[-1] // 2]
+        for k, v in r.items()
+    }
+
     fig, ax = plt.subplots(1, 3, figsize=(14, 4))
-    for axi, key, title in zip(ax, ("storage", "loss", "speed"), ("Storage modulus G' [Pa]", "Loss modulus G'' [Pa]", "Shear wave speed [m/s]")):
-        im = axi.imshow(m[key].T, origin="lower"); axi.set_title(title); fig.colorbar(im, ax=axi)
-    plt.tight_layout(); plt.savefig("ahi_result.png", dpi=150); plt.show()
+
+    for axi, key, title in zip(
+        ax,
+        ("storage", "loss", "speed"),
+        ("Storage modulus G' [Pa]", "Loss modulus G'' [Pa]", "Shear wave speed [m/s]"),
+    ):
+        if key == "speed":
+            values = m[key][np.isfinite(m[key])]
+            vmin, vmax = np.percentile(values, [2, 98])
+            im = axi.imshow(m[key].T, origin="lower", vmin=vmin, vmax=vmax)
+        else:
+            im = axi.imshow(m[key].T, origin="lower")
+
+        axi.set_title(title)
+        fig.colorbar(im, ax=axi)
+
+    plt.tight_layout()
+    plt.savefig("ahi_result.png", dpi=150)
+    plt.show()
     np.savez("ahi_result.npz", **r)
+
 
 
 if __name__ == "__main__":

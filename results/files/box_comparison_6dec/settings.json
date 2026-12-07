@@ -1,0 +1,155 @@
+{
+  "grid": {
+    "shape_xyz": [
+      80,
+      100,
+      10
+    ],
+    "voxel_mm": 1.0,
+    "index_base": 0,
+    "axes": "x = 80, y = 100, z = 10; = HetSI loadBioqicFEM / prepare_ahi_phantom: np.transpose(u_ft, (4, 1, 0, 2, 3))"
+  },
+  "units": "all G' and G'' in kPa; rho = 1000 kg/m^3",
+  "frequencies": {
+    "per_index_Hz": [
+      50.0,
+      60.0,
+      70.0,
+      80.0,
+      90.0,
+      100.0
+    ],
+    "status": "NOT confirmed by the data provider. The BIOQIC description PDF lists '[50, 60, 70, 80] Hz' for a 6-entry frequency axis (the .mat metadata says the same). 50-100 Hz in 10 Hz steps is what HetSI's own box script uses, and the data supports it: with a 3 kPa background, the background wavelength at indices 0-5 implies ~54, 64, 73, 82, 92, 103 Hz (evenly ~10 Hz apart; the constant ~4 % offset is AHI's known under-reading). If the true frequencies differ, AHI values scale with (f_true/f_assumed)^2."
+  },
+  "ground_truth": {
+    "source": "BIOQIC 'Description FEM box simulation' PDF (documents/)",
+    "background_Gp_kPa": 3.0,
+    "targets_Gp_kPa": 10.0,
+    "viscosity_Pa_s": 1.0,
+    "Gpp": "2*pi*f*eta",
+    "targets": [
+      {
+        "label": 1,
+        "centre_xy_vox": [
+          39.8,
+          73.6
+        ],
+        "radius_vox": 10
+      },
+      {
+        "label": 2,
+        "centre_xy_vox": [
+          39.8,
+          49.6
+        ],
+        "radius_vox": 5
+      },
+      {
+        "label": 3,
+        "centre_xy_vox": [
+          39.8,
+          31.8
+        ],
+        "radius_vox": 3
+      },
+      {
+        "label": 4,
+        "centre_xy_vox": [
+          39.8,
+          18.6
+        ],
+        "radius_vox": 2
+      }
+    ],
+    "mask_rule": "(x-cx)^2 + (y-cy)^2 < r^2, same in all 10 slices (cylinders)",
+    "mask_check": "centres/radii verified against the AHI and HetSI maps (masks sit on the stiff regions)",
+    "statistics_region": "valid = 2-voxel x/y border and slices z=0, z=9 excluded"
+  },
+  "AHI": {
+    "ahi_plain": {
+      "code": "methods/ahi/ahi_mre.py (Soundharya, unchanged)",
+      "per_frequency": true,
+      "laplacian": "3-point second difference per axis (7-point), np.gradient-free",
+      "combination": "least squares over the 3 displacement components",
+      "gaussian_sigma_vox": 0.0,
+      "use_curl": false,
+      "rho": 1000.0,
+      "voxel_m": 0.001,
+      "node_mask": "voxels with |Laplacian|^2 < 1e-6 x max are NaN (her default)"
+    },
+    "ahi_soundharya": {
+      "code": "methods/ahi/ahi_mre.py (Soundharya, unchanged)",
+      "per_frequency": true,
+      "laplacian": "3-point second difference per axis (7-point), np.gradient-free",
+      "combination": "least squares over the 3 displacement components",
+      "gaussian_sigma_vox": 1.5,
+      "use_curl": true,
+      "rho": 1000.0,
+      "voxel_m": 0.001,
+      "node_mask": "voxels with |Laplacian|^2 < 1e-6 x max are NaN (her default)"
+    }
+  },
+  "HetSI": {
+    "hetsi_inversion_KV": {
+      "run_folder": "hetsi/outputs/boxfem_pcc_inversion",
+      "script": "hetsi/scripts/train_boxfem_pcc_inversion.py",
+      "terms": [
+        "zeros",
+        "iwhlapl",
+        "iwhgdiv"
+      ],
+      "note": "Kelvin-Voigt: one mu map (G') and one eta map; G'' = w*eta. Physics terms only.",
+      "epochs": "500",
+      "batch_size": "2048",
+      "l1": "0.1",
+      "scale": "200",
+      "scheduler_gamma": "0.99",
+      "cg": "100",
+      "network": "RFF MLP, 3 -> 4 x 512 (GELU) -> terms, random Fourier features",
+      "preprocessing": "no band-pass filter; target -w^2 u; physics terms divided by std(target) (cancels in units)",
+      "frequencies_assumed_Hz": [
+        50.0,
+        60.0,
+        70.0,
+        80.0,
+        90.0,
+        100.0
+      ],
+      "rho": 1000.0,
+      "training_time_min": 12.2
+    },
+    "hetsi_discovery_shear": {
+      "run_folder": "hetsi/outputs/boxfem_pcc",
+      "script": "hetsi/scripts/train_boxfem_pcc.py",
+      "terms": [
+        "dx",
+        "dy",
+        "dz",
+        "curl",
+        "div",
+        "bias",
+        "hlapl",
+        "hgdiv"
+      ],
+      "note": "Coefficient of the shear term (hlapl) from the 8-term discovery fit; one complex G*/rho per voxel shared by all 6 frequencies (frequency-independent G*). Helper terms (bias 9 %, dy 4 %) take part of the fit, so this is not a pure physics-only inversion.",
+      "epochs": "500",
+      "batch_size": "2048",
+      "l1": "0.1",
+      "scale": "200",
+      "scheduler_gamma": "0.99",
+      "cg": "100",
+      "network": "RFF MLP, 3 -> 4 x 512 (GELU) -> terms, random Fourier features",
+      "preprocessing": "no band-pass filter; target -w^2 u; physics terms divided by std(target) (cancels in units)",
+      "frequencies_assumed_Hz": [
+        50.0,
+        60.0,
+        70.0,
+        80.0,
+        90.0,
+        100.0
+      ],
+      "rho": 1000.0,
+      "training_time_min": 10.8
+    }
+  }
+}

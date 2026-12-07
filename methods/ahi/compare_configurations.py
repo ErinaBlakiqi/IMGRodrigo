@@ -1,9 +1,25 @@
+import argparse
 import csv
+import json
 from pathlib import Path
 
 import numpy as np
 
 from ahi_mre import ahi
+
+
+DEFAULT_INPUT = Path(__file__).resolve().parents[2] / "data/processed/shared_none.npz"
+
+
+def load_fields(path):
+    with np.load(path) as data:
+        if "y_data" in data:
+            fields = data["y_data"]
+            spacing_mm = json.loads(data["metadata_json"].item())["spacing_mm_xyz"]
+        else:
+            fields = data["u_by_frequency"]
+            spacing_mm = data["spacing_mm_xyz"]
+    return fields, np.asarray(spacing_mm, dtype=float) / 1000
 
 
 def region_masks(archive_path, field_shape):
@@ -18,10 +34,12 @@ def region_masks(archive_path, field_shape):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("input_npz", type=Path, nargs="?", default=DEFAULT_INPUT,
+                        help="Processed displacement field (default: data/processed/shared_none.npz)")
+    args = parser.parse_args()
     project = Path(__file__).resolve().parents[2]
-    with np.load(project / "data/processed/phantom_ahi_ready.npz") as data:
-        fields = data["u_by_frequency"]
-        spacing_m = data["spacing_mm_xyz"] / 1000
+    fields, spacing_m = load_fields(args.input_npz)
 
     output = project / "results/files"
     archive_path = output / "box_comparison_6dec/box_Gprime_maps.npz"

@@ -14,6 +14,7 @@ Field layout expected after loading: (nx, ny[, nz], ncomp[, time]).
 Units: SI (voxel size in metres, density in kg/m^3, G* in Pa).
 """
 import argparse
+import warnings
 import numpy as np
 import scipy.io as sio
 from scipy import ndimage
@@ -84,13 +85,16 @@ def curl(u, h, nsp):
 
 
 # ------------------------------------------------------------------ AHI
-def ahi(u, voxel, freq, rho=1000.0, sigma=0.0, use_curl=False, mask_frac=1e-3, node_window=9):
+def ahi(u, voxel, freq, rho=1000.0, sigma=0.0, use_curl=False, mask_frac=1e-3, node_window=9,
+        truncate=4.0):
     """
-    u      : complex array (nx, ny[, nz], ncomp)
-    voxel  : voxel size in metres (scalar or one value per spatial axis)
-    freq   : drive frequency in Hz
-    sigma  : Gaussian prefilter width in voxels (0 = none)
-    Returns dict with G (complex), storage, loss, absG, speed.
+    u        : complex array (nx, ny[, nz], ncomp)
+    voxel    : voxel size in metres (scalar or one value per spatial axis)
+    freq     : drive frequency in Hz
+    sigma    : Gaussian prefilter width in voxels (0 = none)
+    truncate : Gaussian kernel radius in units of sigma (scipy default 4.0); also sets the border margin
+    Returns dict with G (complex), storage, loss, absG, speed, viscosity.
+    Border voxels within reach of the padded edge are NaN (see the margin block below).
     """
     nsp = u.ndim - 1
     h = np.broadcast_to(np.asarray(voxel, float), (nsp,))
@@ -98,7 +102,7 @@ def ahi(u, voxel, freq, rho=1000.0, sigma=0.0, use_curl=False, mask_frac=1e-3, n
 
     if sigma > 0:
         sig = [sigma] * nsp + [0]
-        u = _cplx(lambda f: ndimage.gaussian_filter(f, sig, mode="nearest"), u)
+        u = _cplx(lambda f: ndimage.gaussian_filter(f, sig, mode="nearest", truncate=truncate), u)
     if use_curl:
         if u.shape[-1] != 3:
             raise ValueError("--curl needs 3 displacement components.")
@@ -112,12 +116,23 @@ def ahi(u, voxel, freq, rho=1000.0, sigma=0.0, use_curl=False, mask_frac=1e-3, n
     ok = den > mask_frac * ndimage.maximum_filter(den, size=node_window, mode="nearest")
     G[ok] = -rho * w**2 * num[ok] / den[ok]
 
+    # Drop border voxels whose value depends on the 'nearest' padding.
+    # Reach of one output voxel = Gaussian kernel radius (scipy: int(truncate*sigma + 0.5))
+    #                            + 1 for the 3-point Laplacian + 1 for np.gradient in curl().
+    reach = (int(truncate * sigma + 0.5) if sigma > 0 else 0) + 1 + (1 if use_curl else 0)
     nan = complex(np.nan, np.nan)
-    for ax in range(nsp):                            # drop invalid border voxels (stencil + filter reach)
-        margin = min(1 + int(np.ceil(2 * sigma)), max(1, G.shape[ax] // 10))   # thin axes lose only 1 voxel
+    capped = []
+    for ax in range(nsp):
+        n = G.shape[ax]
+        margin = min(reach, max(1, n // 4))          # never mask more than half of an axis
+        if margin < reach:
+            capped.append(f"axis {ax} (n={n}): margin {margin} < reach {reach}")
         sl = [slice(None)] * nsp
         sl[ax] = slice(0, margin); G[tuple(sl)] = nan
         sl[ax] = slice(-margin, None); G[tuple(sl)] = nan
+    if capped:
+        warnings.warn("AHI border margin capped on thin axes, edge voxels there still feel the padding: "
+                      + "; ".join(capped), stacklevel=2)
 
     absG, Gp = np.abs(G), G.real
     speed = np.sqrt(2 * absG**2 / (rho * (absG + Gp)))
@@ -140,8 +155,57 @@ def synthetic_plane_wave(n=128, voxel=0.002, freq=60.0, rho=1000.0, G=3000 + 600
     return u, G
 
 
+def synthetic_inclusion_1d(n=400, voxel=0.001, freq=50.0, rho=1000.0, mu_bg=3000.0, mu_inc=10000.0,
+                           eta=1.0, width=20):
+    """
+    1D wave through a stiff inclusion (heterogeneous medium), so the effect of smoothing at a
+    stiffness change can be measured. Solves d/dx(G* du/dx) + rho w^2 u = 0 by finite differences
+    with u(0) = 1 and u(end) = 0 (Voigt model: G* = mu + i w eta).
+    Returns (u with shape (n, 1), G_true per voxel, inclusion slice).
+    Note: the solver and ahi() use the same 3-point stencil, so sigma = 0 is exact here
+    ("inverse crime"); the test is meant for the change caused by sigma, not absolute accuracy.
+    """
+    w = 2 * np.pi * freq
+    mu = np.full(n, mu_bg)
+    inc = slice(n // 2 - width // 2, n // 2 + width // 2)
+    mu[inc] = mu_inc
+    G = mu + 1j * w * eta
+    Gh = 0.5 * (G[1:] + G[:-1])                     # modulus between neighbouring voxels
+    A = np.zeros((n, n), complex)
+    b = np.zeros(n, complex)
+    i = np.arange(1, n - 1)
+    A[i, i - 1] = Gh[i - 1] / voxel**2
+    A[i, i + 1] = Gh[i] / voxel**2
+    A[i, i] = -(Gh[i - 1] + Gh[i]) / voxel**2 + rho * w**2
+    A[0, 0] = A[-1, -1] = 1.0
+    b[0] = 1.0
+    u = np.linalg.solve(A, b)
+    return u[:, None], G, inc
+
+
+def synthetic_shear_plus_p_3d(n=48, voxel=0.002, freq=60.0, rho=1000.0, G=3000 + 600j,
+                              p_speed=30.0, p_amp=0.3):
+    """
+    3D, 3-component field: two shear plane waves (along x polarised z, along y polarised x, same G*)
+    plus a compressional wave (along x polarised x) with a long wavelength.
+    The shear part obeys G* lap(u) + rho w^2 u = 0 exactly; the compressional part violates it,
+    so AHI without curl is biased and AHI with curl should recover G*.
+    Returns (u with shape (n, n, n, 3), G_true).
+    """
+    w = 2 * np.pi * freq
+    ks = w * np.sqrt(rho / G)                        # shear wavenumber (complex: decays)
+    kp = w / p_speed                                 # compressional wavenumber (real, long wavelength)
+    x = np.arange(n) * voxel
+    X, Y, _ = np.meshgrid(x, x, x, indexing="ij")
+    u = np.zeros((n, n, n, 3), complex)
+    u[..., 2] += np.exp(-1j * ks * X)                # shear: travels x, moves z
+    u[..., 0] += 0.5 * np.exp(-1j * ks * Y)          # shear: travels y, moves x
+    u[..., 0] += p_amp * np.exp(-1j * kp * X)        # compressional: travels x, moves x
+    return u, G
+
+
 def self_test():
-    print("Synthetic plane wave: true G* = 3000 + 600j Pa, 60 Hz, 2 mm voxels (~14 voxels/wavelength)")
+    print("1) Synthetic plane wave: true G* = 3000 + 600j Pa, 60 Hz, 2 mm voxels (~14 voxels/wavelength)")
     for snr in (None, 100, 30, 10):
         for sigma in (0, 1.5):
             u, Gtrue = synthetic_plane_wave(snr=snr)
@@ -150,6 +214,27 @@ def self_test():
             err = np.nanmedian(np.abs(core - Gtrue)) / abs(Gtrue) * 100
             print(f"  SNR={str(snr):>4s} sigma={sigma:3.1f}  median G* = {np.nanmedian(core.real):7.0f} "
                   f"+ {np.nanmedian(core.imag):5.0f}j Pa   median rel. error = {err:6.2f} %")
+    print("  (a single plane wave keeps its shape under Gaussian smoothing, so this test shows noise\n"
+          "   suppression only, not the blurring cost of sigma: see test 2)")
+
+    print("\n2) 1D stiff inclusion (20 voxels, 10 kPa in 3 kPa, 50 Hz, 1 mm): effect of smoothing")
+    u, Gtrue, inc = synthetic_inclusion_1d()
+    core = slice(inc.start + 5, inc.stop - 5)        # inclusion centre, away from its edges
+    for sigma in (0, 1.5, 3.0):
+        r = ahi(u, 0.001, 50.0, sigma=sigma)
+        gi = np.nanmedian(r["storage"][core])
+        gb = np.nanmedian(r["storage"][50:150])
+        print(f"  sigma={sigma:3.1f}  inclusion G' = {gi:7.0f} Pa (true 10000, {100 * (gi / 10000 - 1):+5.1f} %)"
+              f"   background G' = {gb:6.0f} Pa (true 3000)")
+
+    print("\n3) 3D, 3 components, shear waves + compressional wave: effect of curl")
+    u, Gtrue = synthetic_shear_plus_p_3d()
+    for use_curl in (False, True):
+        r = ahi(u, 0.002, 60.0, use_curl=use_curl)
+        core = r["G"][8:-8, 8:-8, 8:-8]
+        err = np.nanmedian(np.abs(core - Gtrue)) / abs(Gtrue) * 100
+        print(f"  curl={str(use_curl):5s}  median G* = {np.nanmedian(core.real):7.0f} + "
+              f"{np.nanmedian(core.imag):5.0f}j Pa   median rel. error = {err:6.2f} %")
 
 
 # ------------------------------------------------------------------ main
@@ -192,12 +277,34 @@ def main():
     r = ahi(u, voxel if len(voxel) > 1 else voxel[0], a.freq, a.rho, a.sigma, a.curl)
 
     import matplotlib.pyplot as plt
-    m = {k: v if v.ndim == 2 else v[..., a.slice if a.slice is not None else v.shape[-1] // 2] for k, v in r.items()}
+
+    m = {
+        k: v if v.ndim == 2 else v[..., a.slice if a.slice is not None else v.shape[-1] // 2]
+        for k, v in r.items()
+    }
+
     fig, ax = plt.subplots(1, 3, figsize=(14, 4))
-    for axi, key, title in zip(ax, ("storage", "loss", "speed"), ("Storage modulus G' [Pa]", "Loss modulus G'' [Pa]", "Shear wave speed [m/s]")):
-        im = axi.imshow(m[key].T, origin="lower"); axi.set_title(title); fig.colorbar(im, ax=axi)
-    plt.tight_layout(); plt.savefig("ahi_result.png", dpi=150); plt.show()
+
+    for axi, key, title in zip(
+        ax,
+        ("storage", "loss", "speed"),
+        ("Storage modulus G' [Pa]", "Loss modulus G'' [Pa]", "Shear wave speed [m/s]"),
+    ):
+        if key == "speed":
+            values = m[key][np.isfinite(m[key])]
+            vmin, vmax = np.percentile(values, [2, 98])
+            im = axi.imshow(m[key].T, origin="lower", vmin=vmin, vmax=vmax)
+        else:
+            im = axi.imshow(m[key].T, origin="lower")
+
+        axi.set_title(title)
+        fig.colorbar(im, ax=axi)
+
+    plt.tight_layout()
+    plt.savefig("ahi_result.png", dpi=150)
+    plt.show()
     np.savez("ahi_result.npz", **r)
+
 
 
 if __name__ == "__main__":

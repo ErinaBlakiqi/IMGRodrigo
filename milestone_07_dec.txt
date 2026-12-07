@@ -1,0 +1,11 @@
+My part of the project is to compare AHI and HetSI on the same simulated phantom. I’m looking at two questions: Can each method detect the targets, and how accurately does it estimate their stiffness? We know the background is 3 kilopascals and all four targets are 10 kilopascals. Since the targets differ in size, we can see what happens as they get smaller.
+
+I’ve integrated the maps and masks shared by the team. The masks identify which voxels belong to each target, so we can compare the methods at exactly the same locations.
+
+For AHI, I ran four configurations on each of the six frequency indices, giving 24 reconstructions. I switched smoothing and curl on and off to see how those choices affect visibility. Smoothing, for example, might reduce variation in the background but also blur a small target. For each configuration, I measured how clearly each target stands out, whether it appears stiffer than the background, and how much of it the method recovers.
+
+The smallest target, T4, shows why those measures matter. At the first frequency index, AHI without smoothing or curl recovered only half of its voxels and made it appear softer than the background. HetSI inversion, which fits all six fields together, recovered every voxel and got the direction of the contrast right. But its median estimate was only 2.64 kilopascals, just above the background estimate of 2.54 and well below the true value of 10.
+
+Erina’s research helped clarify how to report that difference. Several of the measures she identified are already in the analysis, including contrast and voxel coverage. What I’ll add from her suggestions is RMSE alongside the MSE required for the task. RMSE expresses the error in kilopascals, so we can read it against the known stiffness of each target. I’ll also check how much the error changes when we exclude the outer edge of a target. That will help us understand whether the stiffness estimate improves toward the centre or stays too low throughout.
+
+The final comparison will bring those numbers together with side-by-side maps, so we can show where each method works, where it struggles, and by how much. For now, I’m labelling the AHI results by frequency index until we confirm the exact values in hertz.

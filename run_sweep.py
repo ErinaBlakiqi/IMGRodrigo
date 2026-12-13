@@ -5,7 +5,12 @@ anywhere else, so one run can always be reproduced from the metadata file it wri
 
     python run_sweep.py                     # run every combination in CONFIG
     python run_sweep.py --dry-run           # list the combinations without running them
-    python run_sweep.py --rerun results/sweep/runs/<run_id>/metadata.json   # reproduce one run
+    python run_sweep.py --rerun results/sweep/ahi/runs/<run_id>/metadata.json   # reproduce one run
+
+Command-line options override CONFIG for one run, without editing this file:
+    python run_sweep.py --methods hetsi --freqs 50 --noise none --filters none
+    python run_sweep.py --methods ahi --noise none snr30 --filters gauss1 --curl off
+    python run_sweep.py --help              # all options
 
 Pipeline per combination:
     raw u_ft -> shared preprocessing (offset, noise, filter; once per preprocessing setting)
@@ -14,6 +19,7 @@ Pipeline per combination:
 """
 
 import argparse
+import copy
 import csv
 import hashlib
 import inspect
@@ -45,9 +51,6 @@ CONFIG = {
     "output_dir": "results/sweep",
 
     # --- what to sweep
-    "methods": ["ahi"],                  # "ahi", "hetsi" (HetSI needs the adapter, see run_hetsi below)
-    "frequencies_hz": [50, 60, 70, 80, 90, 100],   # confirmed 50-100 Hz in 10 Hz steps (group chat, 13 Dec)
-
     # Preprocessing (shared by all methods). Each entry is one setting.
     "offset_strategies": ["none"],      # "none", "mean", "polynomial"  (team still to choose one)
     "polynomial_degree": 1,
@@ -63,9 +66,29 @@ CONFIG = {
         {"filter": "gaussian", "sigma_vox": 2.0},
     ],
 
-    # Method settings
-    "stencils": [3],                     # finite-difference stencil width; >3 needs Tomas's AHI update
-    "curl": [False, True],
+    # Methods. Each has its own sweep lists; set "enabled" to False to skip a method.
+    # Frequencies: 50-100 Hz in 10 Hz steps (confirmed in the group chat, 13 Dec).
+    "ahi": {
+        "enabled": True,
+        "frequencies_hz": [50, 60, 70, 80, 90, 100],
+        "stencils": [3],                 # finite-difference stencil width; >3 needs Tomas's AHI update
+        "curl": [False, True],
+    },
+    "hetsi": {
+        "enabled": False,                # about 20-30 min per run on a laptop: keep this list short
+        "frequencies_hz": [50, 80],
+        "hetsi_path": "hetsi",        # cloned https://github.com/hampusmo/hetsi repo; "hetsi" inside the repo also works
+        "epochs": 500,
+        "batch_size": 2048,
+        "learning_rate": 1e-3,
+        "lr_decay": 0.99,
+        "l1": 0.1,
+        "rff_scale": 200,
+        "hidden_layers": [512, 512, 512, 512],
+        "eps_dyn": 1e-3,
+        "seed": 0,                       # fixed so HetSI runs are reproducible
+        "device": "auto",                # "auto" = cuda if available, else cpu
+    },
 
     # Physics and AHI masking
     "rho_kg_m3": 1000.0,
@@ -102,16 +125,22 @@ def preprocessing_settings(cfg):
 
 
 def method_settings(cfg):
-    for method, freq, stencil, use_curl in product(cfg["methods"], cfg["frequencies_hz"],
-                                                   cfg["stencils"], cfg["curl"]):
-        yield {"method": method, "frequency_hz": freq, "stencil": stencil, "curl": use_curl}
+    if cfg["ahi"]["enabled"]:
+        a = cfg["ahi"]
+        for freq, stencil, use_curl in product(a["frequencies_hz"], a["stencils"], a["curl"]):
+            yield {"method": "ahi", "frequency_hz": freq, "stencil": stencil, "curl": use_curl}
+    if cfg["hetsi"]["enabled"]:
+        for freq in cfg["hetsi"]["frequencies_hz"]:
+            yield {"method": "hetsi", "frequency_hz": freq}
 
 
 def run_id(prep, meth):
     noise = "none" if prep["noise_mode"] == "none" else f"{prep['noise_mode']}{prep['noise_level']:g}"
     filt = "none" if prep["filter"] == "none" else f"{prep['filter']}{prep['gaussian_sigma_vox']:g}"
-    return (f"{meth['method']}_f{meth['frequency_hz']:g}_off-{prep['offset_strategy']}_noise-{noise}"
-            f"_filt-{filt}_st{meth['stencil']}_curl{int(meth['curl'])}")
+    rid = f"{meth['method']}_f{meth['frequency_hz']:g}_off-{prep['offset_strategy']}_noise-{noise}_filt-{filt}"
+    if meth["method"] == "ahi":
+        rid += f"_st{meth['stencil']}_curl{int(meth['curl'])}"
+    return rid
 
 
 # ---------------------------------------------------------------------------- methods
@@ -129,13 +158,76 @@ def run_ahi(field, freq_index, freq_hz, meth, cfg):
 
 
 def run_hetsi(field, freq_index, freq_hz, meth, cfg):
-    """Hook for HetSI on the shared preprocessed field.
+    """HetSI inversion on one frequency of the shared preprocessed field.
 
-    To do (Davide + Shakeel): feed `field` (frequency, x, y, z, component) into the HetSI
-    inversion instead of loadBioqicFEM, without Kelvin-Voigt, and return G' and G'' in kPa
-    for this frequency, on the same (x, y, z) grid as the masks.
+    Same set-up as methods/hetsi/train_boxfem_pcc_inversion.py (inversion mode: shear term
+    "hlapl" and compression term "hgdiv"), with two differences:
+      - the input is the shared preprocessed field instead of hsi.data.loadBioqicFEM, which
+        applies the same axis order and component order as preprocessing_shared.py;
+      - one frequency per run, so no Kelvin-Voigt frequency model is needed.
+    The shear coefficient c is G*/rho, so G' = rho Re(c) and G'' = rho Im(c).
     """
-    raise NotImplementedError("HetSI is not connected to the shared preprocessing yet")
+    h = cfg["hetsi"]
+    candidates = [(ROOT / h["hetsi_path"]).resolve(), ROOT / "hetsi", ROOT.parent / "hetsi"]
+    hetsi_dir = next((d for d in candidates if (d / "hetsi" / "model.py").exists()), None)
+    if hetsi_dir is None:
+        raise NotImplementedError("HetSI code not found next to or inside the repo (set hetsi.hetsi_path in CONFIG)")
+    if str(hetsi_dir) not in sys.path:
+        sys.path.insert(0, str(hetsi_dir))
+    try:
+        import torch
+        import hetsi as hsi
+    except ImportError as err:
+        raise NotImplementedError(f"HetSI needs PyTorch and the HetSI package ({err})")
+
+    torch.manual_seed(h["seed"])
+    np.random.seed(h["seed"])
+    device = torch.device("cuda" if h["device"] == "auto" and torch.cuda.is_available()
+                          else ("cpu" if h["device"] == "auto" else h["device"]))
+
+    y = field[freq_index:freq_index + 1].astype(np.complex128)          # (1, x, y, z, component)
+    spacing = np.array([1, *(np.asarray(cfg["spacing_mm_xyz"], float) / 1000), 1])
+    d_dims = (1, 2, 3)
+
+    ydx = hsi.diff.fd(y, spacing, axes=d_dims)
+    yddx = hsi.diff.fd(ydx, spacing, axes=d_dims)
+    div = hsi.diff.diff_to_div(ydx)
+    strain = hsi.diff.diff_to_st(ydx)
+    lapl = hsi.diff.diff_to_lapl(yddx)
+    gdiv = hsi.diff.fd(div, spacing, axes=d_dims)
+    div = np.ones_like(y, dtype=div.dtype) * div[..., None]
+
+    target = -(2 * np.pi * freq_hz) ** 2 * y
+    tstd = np.abs(target).std()
+
+    def as_tensor(a):
+        t = torch.tensor(a, dtype=torch.complex64, device=device)
+        return hsi.utils.reshape_data(t, reshape_dims=d_dims)
+
+    dynamic = [hsi.model.HLaplBasis(as_tensor(strain) / tstd, as_tensor(lapl) / tstd, eps=h["eps_dyn"], device=device),
+               hsi.model.HGDivBasis(as_tensor(gdiv) / tstd, as_tensor(div) / tstd, eps=h["eps_dyn"], device=device)]
+    library = [np.zeros_like(y)]                  # HetSI needs one static term; inversion mode uses an all-zero one
+    spec = ["zeros", "hlapl", "hgdiv"]
+
+    pred = hsi.networks.RFFMLP([3, *h["hidden_layers"], len(library) + len(dynamic)],
+                               activation=torch.nn.GELU(), dtype=torch.complex64,
+                               scale=h["rff_scale"]).to(device)
+    opt = torch.optim.Adam(pred.parameters(), lr=h["learning_rate"])
+    sch = torch.optim.lr_scheduler.ExponentialLR(opt, gamma=h["lr_decay"])
+
+    x = hsi.utils.gen_coord_grid(y, spacing)
+    x = np.delete(x, [0, 4], axis=-1)            # frequency and component are fixed dimensions
+    model = hsi.model.HetSI(y_data=target, x_data=x, b_data=library, fixed_dims=(0, 4),
+                            dtype=torch.complex64, self_grad=True, dynamic=dynamic)
+    model.setup(pred, opt, hsi.loss.CMSE(), hsi.loss.mL1Reg(h["l1"]), sch, None, 100,
+                batch_size=h["batch_size"])
+    model.regress(epochs=h["epochs"])
+
+    _, _, _, p, _ = model.full_pred(use_batched_limit=True, batch_size=h["batch_size"])
+    c = p[..., spec.index("hlapl")].detach().cpu().numpy().reshape(p.shape[0], -1).mean(-1)
+    c = c.reshape(field.shape[1:4])
+    g = cfg["rho_kg_m3"] * c / 1000                                      # kPa
+    return g.real, g.imag
 
 
 METHODS = {"ahi": run_ahi, "hetsi": run_hetsi}
@@ -220,9 +312,8 @@ def run(cfg, only=None, dry_run=False):
         labels, valid = m["labels"], m["valid"]
         truth_gp, truth_gpp_all = m["gt_Gp_kPa"], m["gt_Gpp_kPa"]
     out_dir = ROOT / cfg["output_dir"]
-    (out_dir / "runs").mkdir(parents=True, exist_ok=True)
     commit = git_commit()
-    summary_rows = []
+    summary_rows = {}                              # one summary per method: <output_dir>/<method>/summary.csv
 
     cache = {}
     for prep, meth in combos:
@@ -256,8 +347,8 @@ def run(cfg, only=None, dry_run=False):
             warnings.simplefilter("ignore", RuntimeWarning)
             metrics = region_metrics(gp, gpp, truth_gp, truth_gpp, labels, valid)
 
-        run_dir = out_dir / "runs" / rid
-        run_dir.mkdir(exist_ok=True)
+        run_dir = out_dir / meth["method"] / "runs" / rid
+        run_dir.mkdir(parents=True, exist_ok=True)
         metadata = {
             "run_id": rid,
             "git_commit": commit,
@@ -278,28 +369,84 @@ def run(cfg, only=None, dry_run=False):
             save_plot(run_dir / "slice.png", gp, gpp, cfg["plot_slice_z"], rid)
 
         for row in metrics.values():
-            summary_rows.append({"run_id": rid, "method": meth["method"], "frequency_hz": freq_hz,
+            summary_rows.setdefault(meth["method"], []).append({"run_id": rid, "method": meth["method"], "frequency_hz": freq_hz,
                                  "offset_strategy": prep["offset_strategy"], "noise_mode": prep["noise_mode"],
                                  "noise_level": prep["noise_level"], "filter": prep["filter"],
-                                 "sigma_vox": prep["gaussian_sigma_vox"], "stencil": meth["stencil"],
-                                 "curl": meth["curl"], "runtime_s": round(runtime, 3), **row})
+                                 "sigma_vox": prep["gaussian_sigma_vox"], "stencil": meth.get("stencil"),
+                                 "curl": meth.get("curl"), "runtime_s": round(runtime, 3), **row})
         bg, t1 = metrics["BG"], metrics["T1"]
         print(f"  {rid}: {runtime:5.2f} s | BG G' {bg.get('Gp_median_kPa', np.nan):5.2f} kPa"
               f" | T1 G' {t1.get('Gp_median_kPa', np.nan):5.2f} kPa")
 
-    if summary_rows:
-        summary = out_dir / ("summary.csv" if only is None else f"rerun_{only}.csv")
+    for method, rows in summary_rows.items():
+        method_dir = out_dir / method
+        summary = method_dir / ("summary.csv" if only is None else f"rerun_{only}.csv")
+        new_ids = {row["run_id"] for row in rows}
+        kept = []
+        if summary.exists() and only is None:        # keep earlier runs; a repeated run replaces its old rows
+            with summary.open(newline="", encoding="utf-8") as f:
+                kept = [row for row in csv.DictReader(f) if row["run_id"] not in new_ids]
         with summary.open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=SUMMARY_FIELDS, extrasaction="ignore")
             writer.writeheader()
-            writer.writerows(summary_rows)
-        print(f"wrote {summary.relative_to(ROOT)}")
+            writer.writerows(kept + rows)
+        print(f"wrote {summary.relative_to(ROOT)} ({len(new_ids)} new or updated runs, "
+              f"{len({r['run_id'] for r in kept})} earlier runs kept)")
+
+
+def parse_noise(token):
+    """'none', 'snr30' (dB) or 'percent5' -> noise setting."""
+    if token == "none":
+        return {"mode": "none", "level": None}
+    for mode in ("snr", "percent"):
+        if token.startswith(mode):
+            return {"mode": mode, "level": float(token[len(mode):])}
+    raise argparse.ArgumentTypeError(f"noise must be none, snr<dB> or percent<value>, got {token!r}")
+
+
+def parse_filter(token):
+    """'none' or 'gauss1.5' -> filter setting."""
+    if token == "none":
+        return {"filter": "none", "sigma_vox": 0}
+    if token.startswith("gauss"):
+        return {"filter": "gaussian", "sigma_vox": float(token[len("gauss"):])}
+    raise argparse.ArgumentTypeError(f"filter must be none or gauss<sigma>, got {token!r}")
+
+
+def apply_overrides(cfg, args):
+    """Command-line options replace the matching CONFIG values for this run only."""
+    cfg = copy.deepcopy(cfg)
+    if args.methods:
+        for m in ("ahi", "hetsi"):
+            cfg[m]["enabled"] = m in args.methods
+    if args.freqs:
+        for m in ("ahi", "hetsi"):
+            cfg[m]["frequencies_hz"] = args.freqs
+    if args.noise:
+        cfg["noise_levels"] = args.noise
+    if args.filters:
+        cfg["filters"] = args.filters
+    if args.curl:
+        cfg["ahi"]["curl"] = [c == "on" for c in args.curl]
+    if args.epochs:
+        cfg["hetsi"]["epochs"] = args.epochs
+    if args.output:
+        cfg["output_dir"] = args.output
+    return cfg
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog="Example: python run_sweep.py --methods hetsi --freqs 50 --noise none --filters none")
     parser.add_argument("--dry-run", action="store_true", help="list the runs without running them")
     parser.add_argument("--rerun", type=Path, help="metadata.json of a previous run to reproduce")
+    parser.add_argument("--methods", nargs="+", choices=["ahi", "hetsi"], help="methods to run (others are switched off)")
+    parser.add_argument("--freqs", nargs="+", type=int, help="frequencies in Hz, e.g. 50 80")
+    parser.add_argument("--noise", nargs="+", type=parse_noise, help="none, snr<dB> or percent<value>, e.g. none snr30")
+    parser.add_argument("--filters", nargs="+", type=parse_filter, help="none or gauss<sigma>, e.g. none gauss1")
+    parser.add_argument("--curl", nargs="+", choices=["off", "on"], help="AHI curl settings, e.g. off")
+    parser.add_argument("--epochs", type=int, help="HetSI training epochs")
+    parser.add_argument("--output", help="output folder (default from CONFIG)")
     args = parser.parse_args()
 
     if args.rerun:
@@ -308,7 +455,7 @@ def main():
         cfg["output_dir"] = str(Path(cfg["output_dir"]) / "rerun")
         run(cfg, only=meta["run_id"], dry_run=args.dry_run)
     else:
-        run(CONFIG, dry_run=args.dry_run)
+        run(apply_overrides(CONFIG, args), dry_run=args.dry_run)
 
 
 if __name__ == "__main__":

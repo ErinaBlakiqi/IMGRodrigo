@@ -8,4 +8,10 @@ h5py>=3.8        # only needed for MATLAB v7.3 files
 # For running notebooks/testing.ipynb
 jupyter
 
-# HetSI is NOT included: it needs its own environment (PyTorch), see methods/hetsi/README.md
+# HetSI (also needs the HetSI code: git clone https://github.com/hampusmo/hetsi.git)
+torch>=2.5
+tqdm
+h5py
+nibabel
+scikit-learn
+torchinfo

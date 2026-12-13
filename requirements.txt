@@ -1,17 +1,19 @@
 # Python packages for preprocessing, AHI and run_sweep.py
 # Install with: pip install -r requirements.txt
-numpy>=1.24
-scipy>=1.10
-matplotlib>=3.7
-h5py>=3.8        # only needed for MATLAB v7.3 files
+
+h5py==3.12.1
+matplotlib==3.10.0
+matplotlib-inline==0.1.7
+nibabel==5.3.2
+numpy==2.2.1
+scikit-learn==1.6.1
+scipy==1.15.1
+torch==2.5.1
+torchaudio==2.5.1
+torchinfo==1.8.0
+torchvision==0.20.1
+tornado==6.4.2
+tqdm==4.67.1
 
 # For running notebooks/testing.ipynb
 jupyter
-
-# HetSI (also needs the HetSI code: git clone https://github.com/hampusmo/hetsi.git)
-torch>=2.5
-tqdm
-h5py
-nibabel
-scikit-learn
-torchinfo

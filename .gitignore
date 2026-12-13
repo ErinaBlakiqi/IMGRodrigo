@@ -21,6 +21,4 @@ results/sweep/rerun/
 # HetSI trained models (about 160 MB, regenerate with the HetSI scripts)
 *.pth
 
-hetsi/
- 
-
+/hetsi

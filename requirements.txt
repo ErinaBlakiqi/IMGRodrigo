@@ -1,0 +1,11 @@
+# Python packages for preprocessing, AHI and run_sweep.py
+# Install with: pip install -r requirements.txt
+numpy>=1.24
+scipy>=1.10
+matplotlib>=3.7
+h5py>=3.8        # only needed for MATLAB v7.3 files
+
+# For running notebooks/testing.ipynb
+jupyter
+
+# HetSI is NOT included: it needs its own environment (PyTorch), see methods/hetsi/README.md

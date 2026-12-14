@@ -3,14 +3,15 @@
 Every option for every run is set in CONFIG below. The script never reads options from
 anywhere else, so one run can always be reproduced from the metadata file it writes.
 
-    python run_sweep.py                     # run every combination in CONFIG
-    python run_sweep.py --dry-run           # list the combinations without running them
-    python run_sweep.py --rerun results/sweep/ahi/runs/<run_id>/metadata.json   # reproduce one run
+From the repository root:
+    python functions/run_sweep.py                     # run every combination in CONFIG
+    python functions/run_sweep.py --dry-run           # list the combinations without running them
+    python functions/run_sweep.py --rerun results/sweep/ahi/runs/<run_id>/metadata.json
 
 Command-line options override CONFIG for one run, without editing this file:
-    python run_sweep.py --methods hetsi --freqs 50 --noise none --filters none
-    python run_sweep.py --methods ahi --noise none snr30 --filters gauss1 --curl off
-    python run_sweep.py --help              # all options
+    python functions/run_sweep.py --methods hetsi --freqs 50 --noise none --filters none
+    python functions/run_sweep.py --methods ahi --noise none snr30 --filters gauss1 --curl off
+    python functions/run_sweep.py --help              # all options
 
 Pipeline per combination:
     raw u_ft -> shared preprocessing (offset, noise, filter; once per preprocessing setting)
@@ -34,7 +35,7 @@ from pathlib import Path
 import numpy as np
 from scipy.io import loadmat
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "preprocessing"))
 sys.path.insert(0, str(ROOT / "methods" / "ahi"))
 
@@ -437,7 +438,7 @@ def apply_overrides(cfg, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
-                                     epilog="Example: python run_sweep.py --methods hetsi --freqs 50 --noise none --filters none")
+                                     epilog="Example: python functions/run_sweep.py --methods hetsi --freqs 50 --noise none --filters none")
     parser.add_argument("--dry-run", action="store_true", help="list the runs without running them")
     parser.add_argument("--rerun", type=Path, help="metadata.json of a previous run to reproduce")
     parser.add_argument("--methods", nargs="+", choices=["ahi", "hetsi"], help="methods to run (others are switched off)")

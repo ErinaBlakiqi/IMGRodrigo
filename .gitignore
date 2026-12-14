@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.pyc
+ 
+# Virtual environment
+.venv/
+venv/
+ 
+# Mac and editor files
+.DS_Store
+.idea/
+.vscode/
+ 
+# Jupyter
+.ipynb_checkpoints/
+ 
+# Sweep outputs (regenerate with: python run_sweep.py)
+results/sweep/*/runs/
+results/sweep/rerun/
+ 
+# HetSI trained models (about 160 MB, regenerate with the HetSI scripts)
+*.pth
+
+/hetsi
+/.vscode

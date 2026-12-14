@@ -1,24 +1,38 @@
 """
 Algebraic Helmholtz Inversion (AHI) for MRE data stored in .mat files.
-
+Version with a configurable Laplacian stencil (needs diff_highorder.py in the same folder).
+ 
 Equation (Helmholtz row of the table):  G* lap(u) + rho w^2 u = 0
   ->  G* = -rho w^2 sum_i conj(lap u_i) u_i / sum_i |lap u_i|^2   (least squares over components)
-
+ 
 Usage
 -----
-  python ahi_mre.py                      # synthetic plane-wave self-test (no data needed)
-  python ahi_mre.py --file phantom.mat   # list the variables in the file
-  python ahi_mre.py --file phantom.mat --var U --freq 60 --voxel 0.002 [--time-axis 4] [--curl] [--sigma 1]
-
+  python ahi_mre_config.py                      # synthetic self-test (no data needed)
+  python ahi_mre_config.py --file phantom.mat   # list the variables in the file
+  python ahi_mre_config.py --file phantom.mat --var U --freq 60 --voxel 0.002 [--time-axis 4] [--curl] [--sigma 1]
+                           [--order 4] [--edge shifted] [--no-mask-border]
+ 
+New options
+-----------
+  --order N          Laplacian stencil accuracy order: 2 (default, 3 points), 4 (5 points), 6 (7 points) ...
+  --edge MODE        nearest (default) = original behaviour: edge-replicate padding, only with --order 2
+                     shifted           = one-sided stencil near boundaries, same number of points
+                     shrink            = narrower central stencil near boundaries
+  --no-mask-border   keep the border voxels (default masks them as NaN, as in the original), to study edge errors
+ 
 Field layout expected after loading: (nx, ny[, nz], ncomp[, time]).
 Units: SI (voxel size in metres, density in kg/m^3, G* in Pa).
 """
 import argparse
 import warnings
+import sys
 import numpy as np
 import scipy.io as sio
 from scipy import ndimage
 
+sys.path.append("../functions") # Add top level dir
+
+import diff_highorder as dh
 
 # ------------------------------------------------------------------ I/O
 def load_mat(path):
@@ -63,38 +77,65 @@ def _cplx(fn, f):
     return fn(f.real) + 1j * fn(f.imag)
 
 
-def laplacian(u, h, nsp):
-    """3-point finite-difference Laplacian over the first `nsp` (spatial) axes."""
+def laplacian(u, h, nsp, order=2, edge="nearest"):
+    """
+    Finite-difference Laplacian over the first `nsp` (spatial) axes.
+    edge="nearest", order=2 : original 3-point stencil with edge-replicate padding.
+    otherwise               : direct second derivatives from diff_highorder (order, edge as there).
+    If an axis is too short for the requested order, the largest order that fits is used (with a warning).
+    """
     out = np.zeros_like(u)
     for ax in range(nsp):
-        if u.shape[ax] < 3:
+        n = u.shape[ax]
+        if n < 3:
             continue
-        k = np.array([1.0, -2.0, 1.0]) / h[ax] ** 2
-        out += _cplx(lambda f: ndimage.correlate1d(f, k, axis=ax, mode="nearest"), u)
+        if edge == "nearest":
+            if order != 2:
+                raise ValueError("edge='nearest' only supports order=2; use edge='shifted' or 'shrink' for higher orders.")
+            k = np.array([1.0, -2.0, 1.0]) / h[ax] ** 2
+            out += _cplx(lambda f: ndimage.correlate1d(f, k, axis=ax, mode="nearest"), u)
+        else:
+            o = min(order, 2 * ((n - 1) // 2))           # largest even order whose stencil fits on this axis
+            if o < order:
+                warnings.warn(f"axis {ax} (n={n}) too short for order {order}; using order {o} there.", stacklevel=2)
+            out += dh.lapl_direct(u, h, (ax,), o, edge)
     return out
 
 
-def curl(u, h, nsp):
-    """Curl of a 3-component field; derivatives along missing/singleton axes are zero."""
+def curl(u, h, nsp, order=2, edge="nearest"):
+    """
+    Curl of a 3-component field; derivatives along missing/singleton axes are zero.
+    edge="nearest", order=2 : original np.gradient (3-point central, 1st-order one-sided at the borders).
+    otherwise               : first derivatives from diff_highorder (order, edge as there).
+    """
     def d(f, ax):
         if ax >= nsp or f.shape[ax] < 2:
             return np.zeros_like(f)
-        return np.gradient(f, h[ax], axis=ax)
+        n = f.shape[ax]
+        if edge == "nearest" or n < 3:                   # n = 2 is too short for any 3-point stencil
+            if edge == "nearest" and order != 2:
+                raise ValueError("edge='nearest' only supports order=2; use edge='shifted' or 'shrink' for higher orders.")
+            return np.gradient(f, h[ax], axis=ax)
+        o = min(order, 2 * ((n - 1) // 2))               # largest even order whose stencil fits on this axis
+        if o < order:
+            warnings.warn(f"axis {ax} (n={n}) too short for order {order} in curl; using order {o} there.", stacklevel=2)
+        return dh.fd(f, h, (ax,), order=o, edge=edge)
     ux, uy, uz = u[..., 0], u[..., 1], u[..., 2]
     return np.stack([d(uz, 1) - d(uy, 2), d(ux, 2) - d(uz, 0), d(uy, 0) - d(ux, 1)], axis=-1)
 
 
 # ------------------------------------------------------------------ AHI
 def ahi(u, voxel, freq, rho=1000.0, sigma=0.0, use_curl=False, mask_frac=1e-3, node_window=9,
-        truncate=4.0):
+        truncate=4.0, order=2, edge="nearest", mask_border=True):
     """
-    u        : complex array (nx, ny[, nz], ncomp)
-    voxel    : voxel size in metres (scalar or one value per spatial axis)
-    freq     : drive frequency in Hz
-    sigma    : Gaussian prefilter width in voxels (0 = none)
-    truncate : Gaussian kernel radius in units of sigma (scipy default 4.0); also sets the border margin
+    u           : complex array (nx, ny[, nz], ncomp)
+    voxel       : voxel size in metres (scalar or one value per spatial axis)
+    freq        : drive frequency in Hz
+    sigma       : Gaussian prefilter width in voxels (0 = none)
+    truncate    : Gaussian kernel radius in units of sigma (scipy default 4.0); also sets the border margin
+    order, edge : Laplacian stencil settings (see module docstring)
+    mask_border : set the border voxels that feel padding / one-sided stencils to NaN (original behaviour)
     Returns dict with G (complex), storage, loss, absG, speed, viscosity.
-    Border voxels within reach of the padded edge are NaN (see the margin block below).
     """
     nsp = u.ndim - 1
     h = np.broadcast_to(np.asarray(voxel, float), (nsp,))
@@ -106,9 +147,9 @@ def ahi(u, voxel, freq, rho=1000.0, sigma=0.0, use_curl=False, mask_frac=1e-3, n
     if use_curl:
         if u.shape[-1] != 3:
             raise ValueError("--curl needs 3 displacement components.")
-        u = curl(u, h, nsp)
+        u = curl(u, h, nsp, order, edge)
 
-    L = laplacian(u, h, nsp)
+    L = laplacian(u, h, nsp, order, edge)
     num = np.sum(np.conj(L) * u, axis=-1)
     den = np.sum(np.abs(L) ** 2, axis=-1)
     G = np.full(den.shape, complex(np.nan, np.nan))
@@ -116,23 +157,26 @@ def ahi(u, voxel, freq, rho=1000.0, sigma=0.0, use_curl=False, mask_frac=1e-3, n
     ok = den > mask_frac * ndimage.maximum_filter(den, size=node_window, mode="nearest")
     G[ok] = -rho * w**2 * num[ok] / den[ok]
 
-    # Drop border voxels whose value depends on the 'nearest' padding.
+    # Drop border voxels whose value depends on padding / one-sided stencils.
     # Reach of one output voxel = Gaussian kernel radius (scipy: int(truncate*sigma + 0.5))
-    #                            + 1 for the 3-point Laplacian + 1 for np.gradient in curl().
-    reach = (int(truncate * sigma + 0.5) if sigma > 0 else 0) + 1 + (1 if use_curl else 0)
-    nan = complex(np.nan, np.nan)
-    capped = []
-    for ax in range(nsp):
-        n = G.shape[ax]
-        margin = min(reach, max(1, n // 4))          # never mask more than half of an axis
-        if margin < reach:
-            capped.append(f"axis {ax} (n={n}): margin {margin} < reach {reach}")
-        sl = [slice(None)] * nsp
-        sl[ax] = slice(0, margin); G[tuple(sl)] = nan
-        sl[ax] = slice(-margin, None); G[tuple(sl)] = nan
-    if capped:
-        warnings.warn("AHI border margin capped on thin axes, edge voxels there still feel the padding: "
-                      + "; ".join(capped), stacklevel=2)
+    #                            + Laplacian half-width (1 for the 3-point stencil, order//2 otherwise)
+    #                            + the same half-width again for the curl derivative.
+    if mask_border:
+        half = 1 if edge == "nearest" else max(order // 2, 1)
+        reach = (int(truncate * sigma + 0.5) if sigma > 0 else 0) + half + (half if use_curl else 0)
+        nan = complex(np.nan, np.nan)
+        capped = []
+        for ax in range(nsp):
+            n = G.shape[ax]
+            margin = min(reach, max(1, n // 4))          # never mask more than half of an axis
+            if margin < reach:
+                capped.append(f"axis {ax} (n={n}): margin {margin} < reach {reach}")
+            sl = [slice(None)] * nsp
+            sl[ax] = slice(0, margin); G[tuple(sl)] = nan
+            sl[ax] = slice(-margin, None); G[tuple(sl)] = nan
+        if capped:
+            warnings.warn("AHI border margin capped on thin axes, edge voxels there still feel the padding: "
+                          + "; ".join(capped), stacklevel=2)
 
     absG, Gp = np.abs(G), G.real
     speed = np.sqrt(2 * absG**2 / (rho * (absG + Gp)))
@@ -249,6 +293,10 @@ def main():
     p.add_argument("--sigma", type=float, default=0.0)
     p.add_argument("--curl", action="store_true")
     p.add_argument("--slice", type=int, default=None, help="slice index (last spatial axis) to plot for 3D data")
+    p.add_argument("--order", type=int, default=2, help="Laplacian stencil accuracy order (2, 4, 6 ...)")
+    p.add_argument("--edge", choices=["nearest", "shifted", "shrink"], default="nearest",
+                   help="boundary handling of the Laplacian stencil")
+    p.add_argument("--no-mask-border", action="store_true", help="keep border voxels instead of masking them")
     a = p.parse_args()
 
     if a.file is None:
@@ -274,7 +322,9 @@ def main():
     if u.ndim == 2:                                  # single 2D scalar field -> add component axis
         u = u[..., None]
     print("Complex field shape:", u.shape, "(expected nx, ny[, nz], ncomp)")
-    r = ahi(u, voxel if len(voxel) > 1 else voxel[0], a.freq, a.rho, a.sigma, a.curl)
+    print(f"Laplacian: order={a.order}, edge={a.edge}, mask border={not a.no_mask_border}")
+    r = ahi(u, voxel if len(voxel) > 1 else voxel[0], a.freq, a.rho, a.sigma, a.curl,
+            order=a.order, edge=a.edge, mask_border=not a.no_mask_border)
 
     import matplotlib.pyplot as plt
 
@@ -300,11 +350,12 @@ def main():
         axi.set_title(title)
         fig.colorbar(im, ax=axi)
 
+    tag = f"order{a.order}_{a.edge}" + ("_nomask" if a.no_mask_border else "")
+    fig.suptitle(f"AHI, Laplacian {tag}")
     plt.tight_layout()
-    plt.savefig("ahi_result.png", dpi=150)
+    plt.savefig(f"ahi_result_{tag}.png", dpi=150)    # file names carry the configuration: runs do not overwrite
     plt.show()
-    np.savez("ahi_result.npz", **r)
-
+    np.savez(f"ahi_result_{tag}.npz", **r)
 
 
 if __name__ == "__main__":

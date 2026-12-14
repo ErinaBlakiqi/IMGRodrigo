@@ -6,19 +6,27 @@ Frequencies are HetSI's assumption for this phantom (50-100 Hz): confirm with th
 Run from hetsi\\scripts in the hetsi environment:   python train_boxfem_pcc.py
 """
 import os, sys
-
-sys.path.append("..") # Add top level dir
-
-import hetsi as hsi
 import numpy as np
 import torch
 import time
 
+from pathlib import Path
+import subprocess
+
+repo_dir = Path("hetsi")
+
+if not repo_dir.is_dir():
+    subprocess.run(["git", "clone", "https://github.com/hampusmo/hetsi", str("hetsi")], check=True)
+
+sys.path.append("./hetsi/") # Add top level dir
+
+import hetsi as hsi
+
 def main():
     tstart = time.time()
 
-    fpath = r"D:\KTH JOB\MRE INVERSION\data" # Input data path: CHANGE to the folder with four_target_phantom.mat (in this repo: data/raw)
-    tpath = "../outputs/boxfem_pcc/" # Target data path (outputs)
+    fpath = r"./data/raw" # Input data path: CHANGE to the folder with four_target_phantom.mat (in this repo: data/raw)
+    tpath = "./results" # Target data path (outputs)
     
     y_data = hsi.data.loadBioqicFEM(fpath)
     

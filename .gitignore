@@ -22,3 +22,4 @@ results/sweep/rerun/
 *.pth
 
 /hetsi
+/.vscode

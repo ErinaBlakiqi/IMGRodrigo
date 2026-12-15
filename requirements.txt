@@ -1,20 +1,15 @@
-# Python packages for preprocessing, AHI and run_sweep.py
+# Python packages for preprocessing, AHI, HetSI and the sweep
 # Install with: pip install -r requirements.txt
+numpy>=2.0
+scipy>=1.13
+matplotlib>=3.8
+pandas>=2.0
+h5py>=3.10
+nibabel>=5.0
+scikit-learn>=1.4
+torch>=2.5
+torchinfo>=1.8
+tqdm>=4.66
 
-h5py==3.12.1
-matplotlib==3.10.0
-matplotlib-inline==0.1.7
-nibabel==5.3.2
-numpy==2.2.1
-scikit-learn==1.6.1
-scipy==1.15.1
-torch==2.5.1
-torchaudio==2.5.1
-torchinfo==1.8.0
-torchvision==0.20.1
-tornado==6.4.2
-tqdm==4.67.1
-pandas
-
-# For running notebooks/testing.ipynb
+# For the notebooks
 jupyter

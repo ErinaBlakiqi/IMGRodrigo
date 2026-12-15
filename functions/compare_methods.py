@@ -29,7 +29,9 @@ def conditions(meta):
         prep.pop("noise_seed")
     if prep["offset_strategy"] != "polynomial":
         prep.pop("polynomial_degree")
-    return (meta["input_sha1"], meta["frequency_index"], meta["method"]["frequency_hz"],
+    method = meta["method"]
+    return (meta["input_sha1"], meta["frequency_index"], method["frequency_hz"],
+            method.get("order"), method.get("edge"),            # both methods must use the same derivatives
             prep, cfg["rho_kg_m3"], cfg["viscosity_pa_s"], (ROOT / cfg["masks_npz"]).resolve())
 
 
@@ -38,6 +40,8 @@ def sweep_pairs(folder):
     for ahi, ahi_path in read_runs(folder, "ahi"):
         key = conditions(ahi)
         matches = [(meta, path) for meta, path in hetsi_runs if conditions(meta) == key]
+        if len(matches) > 1:                                 # several HetSI training seeds: compare with seed 0
+            matches = [(meta, path) for meta, path in matches if meta["method"].get("train_seed", 0) == 0]
         if len(matches) != 1:
             print(f"Skipping {ahi['run_id']}: {len(matches)} matching HetSI runs")
             continue

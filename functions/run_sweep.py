@@ -11,11 +11,13 @@ From the repository root:
 Command-line options override CONFIG for one run, without editing this file:
     python functions/run_sweep.py --methods hetsi --freqs 50 --noise none --filters none
     python functions/run_sweep.py --methods ahi --noise none snr30 --filters gauss1 --curl off
+    python functions/run_sweep.py --methods ahi --noise snr30 --noise-seeds 0 1 2 3 4 5 6 7 8 9
+    python functions/run_sweep.py --methods ahi hetsi --orders 2 4      # same stencil for both methods
     python functions/run_sweep.py --help              # all options
 
 Pipeline per combination:
     raw u_ft -> shared preprocessing (offset, noise, filter; once per preprocessing setting)
-             -> method (AHI or HetSI) per frequency, curl and stencil setting
+             -> method (AHI or HetSI) per frequency, with the SAME finite differences for both
              -> G' and G'' maps, regional metrics against the ground truth, runtime
 """
 
@@ -38,9 +40,11 @@ from scipy.io import loadmat
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "preprocessing"))
 sys.path.insert(0, str(ROOT / "methods" / "ahi"))
+sys.path.insert(0, str(ROOT / "functions"))
 
 from preprocessing_shared import FREQUENCIES_HZ, preprocess  # noqa: E402
 from ahi_mre import ahi  # noqa: E402
+import diff_highorder as dh  # noqa: E402
 
 
 # ============================================================================ CONFIG
@@ -60,19 +64,24 @@ CONFIG = {
         {"mode": "snr", "level": 30},    # SNR in dB
         {"mode": "snr", "level": 20},
     ],
-    "noise_seed": 0,                     # fixed so every method gets exactly the same noisy field
+    "noise_seeds": [0],                  # noise realisations; several seeds give mean +/- SD (error estimates).
+                                         # Fixed, so every method gets exactly the same noisy field per seed.
     "filters": [                         # 3 filter settings chosen by Davide: none, sigma 1, sigma 2
         {"filter": "none", "sigma_vox": 0},
         {"filter": "gaussian", "sigma_vox": 1.0},
         {"filter": "gaussian", "sigma_vox": 2.0},
     ],
 
+    # Derivatives, SHARED by AHI and HetSI so both methods use the same finite differences
+    # (diff_highorder: order 2 = 3-point, 4 = 5-point, 6 = 7-point; edge "shifted" or "shrink").
+    # Second derivatives are taken directly (lapl_direct) in both methods.
+    "derivatives": {"orders": [2], "edges": ["shifted"]},
+
     # Methods. Each has its own sweep lists; set "enabled" to False to skip a method.
     # Frequencies: 50-100 Hz in 10 Hz steps (confirmed in the group chat, 13 Dec).
     "ahi": {
         "enabled": True,
         "frequencies_hz": [50, 60, 70, 80, 90, 100],
-        "stencils": [3],                 # finite-difference stencil width; >3 needs Tomas's AHI update
         "curl": [False],      # curl off: phantom has almost no compression 
     },
     "hetsi": {
@@ -87,7 +96,7 @@ CONFIG = {
         "rff_scale": 200,
         "hidden_layers": [512, 512, 512, 512],
         "eps_dyn": 1e-3,
-        "seed": 0,                       # fixed so HetSI runs are reproducible
+        "seeds": [0],                    # training seeds; several give HetSI's run-to-run spread
         "device": "auto",                # "auto" = cuda if available, else cpu
     },
 
@@ -112,35 +121,46 @@ REGIONS = ("BG", "T1", "T2", "T3", "T4")
 # ---------------------------------------------------------------------------- combinations
 def preprocessing_settings(cfg):
     for offset, noise, filt in product(cfg["offset_strategies"], cfg["noise_levels"], cfg["filters"]):
-        yield {
-            "offset_strategy": offset,
-            "polynomial_degree": cfg["polynomial_degree"],
-            "phase_offset_rad": None,
-            "noise_mode": noise["mode"],
-            "noise_level": noise["level"],
-            "noise_seed": cfg["noise_seed"],
-            "filter": filt["filter"],
-            "gaussian_sigma_vox": filt["sigma_vox"],
-            "spacing_mm_xyz": list(cfg["spacing_mm_xyz"]),
-        }
+        seeds = [0] if noise["mode"] == "none" else cfg["noise_seeds"]
+        for seed in seeds:
+            yield {
+                "offset_strategy": offset,
+                "polynomial_degree": cfg["polynomial_degree"],
+                "phase_offset_rad": None,
+                "noise_mode": noise["mode"],
+                "noise_level": noise["level"],
+                "noise_seed": seed,
+                "filter": filt["filter"],
+                "gaussian_sigma_vox": filt["sigma_vox"],
+                "spacing_mm_xyz": list(cfg["spacing_mm_xyz"]),
+            }
 
 
 def method_settings(cfg):
-    if cfg["ahi"]["enabled"]:
-        a = cfg["ahi"]
-        for freq, stencil, use_curl in product(a["frequencies_hz"], a["stencils"], a["curl"]):
-            yield {"method": "ahi", "frequency_hz": freq, "stencil": stencil, "curl": use_curl}
-    if cfg["hetsi"]["enabled"]:
-        for freq in cfg["hetsi"]["frequencies_hz"]:
-            yield {"method": "hetsi", "frequency_hz": freq}
+    d = cfg["derivatives"]
+    for order, edge in product(d["orders"], d["edges"]):
+        if cfg["ahi"]["enabled"]:
+            a = cfg["ahi"]
+            for freq, use_curl in product(a["frequencies_hz"], a["curl"]):
+                yield {"method": "ahi", "frequency_hz": freq, "order": order, "edge": edge,
+                       "stencil": 2 * (order // 2) + 1, "curl": use_curl}
+        if cfg["hetsi"]["enabled"]:
+            h = cfg["hetsi"]
+            for freq, seed in product(h["frequencies_hz"], h["seeds"]):
+                yield {"method": "hetsi", "frequency_hz": freq, "order": order, "edge": edge,
+                       "train_seed": seed}
 
 
 def run_id(prep, meth):
-    noise = "none" if prep["noise_mode"] == "none" else f"{prep['noise_mode']}{prep['noise_level']:g}"
+    noise = "none" if prep["noise_mode"] == "none" else \
+        f"{prep['noise_mode']}{prep['noise_level']:g}-s{prep['noise_seed']}"
     filt = "none" if prep["filter"] == "none" else f"{prep['filter']}{prep['gaussian_sigma_vox']:g}"
-    rid = f"{meth['method']}_f{meth['frequency_hz']:g}_off-{prep['offset_strategy']}_noise-{noise}_filt-{filt}"
+    rid = (f"{meth['method']}_f{meth['frequency_hz']:g}_off-{prep['offset_strategy']}_noise-{noise}"
+           f"_filt-{filt}_fd{meth['order']}-{meth['edge']}")
     if meth["method"] == "ahi":
-        rid += f"_st{meth['stencil']}_curl{int(meth['curl'])}"
+        rid += f"_curl{int(meth['curl'])}"
+    else:
+        rid += f"_ts{meth['train_seed']}"
     return rid
 
 
@@ -148,11 +168,8 @@ def run_id(prep, meth):
 def run_ahi(field, freq_index, freq_hz, meth, cfg):
     """AHI on one frequency. Filtering is done in shared preprocessing, so sigma = 0 here."""
     kwargs = dict(rho=cfg["rho_kg_m3"], sigma=0.0, use_curl=meth["curl"],
-                  mask_frac=cfg["ahi_mask_frac"], node_window=cfg["ahi_node_window"])
-    if "stencil" in inspect.signature(ahi).parameters:
-        kwargs["stencil"] = meth["stencil"]
-    elif meth["stencil"] != 3:
-        raise NotImplementedError("ahi() has no 'stencil' option yet; only the 3-point stencil is available")
+                  mask_frac=cfg["ahi_mask_frac"], node_window=cfg["ahi_node_window"],
+                  order=meth["order"], edge=meth["edge"])
     spacing_m = np.asarray(cfg["spacing_mm_xyz"], float) / 1000
     result = ahi(field[freq_index], spacing_m, freq_hz, **kwargs)
     return result["storage"] / 1000, result["loss"] / 1000          # kPa
@@ -181,8 +198,8 @@ def run_hetsi(field, freq_index, freq_hz, meth, cfg):
     except ImportError as err:
         raise NotImplementedError(f"HetSI needs PyTorch and the HetSI package ({err})")
 
-    torch.manual_seed(h["seed"])
-    np.random.seed(h["seed"])
+    torch.manual_seed(meth["train_seed"])
+    np.random.seed(meth["train_seed"])
     device = torch.device("cuda" if h["device"] == "auto" and torch.cuda.is_available()
                           else ("cpu" if h["device"] == "auto" else h["device"]))
 
@@ -190,12 +207,13 @@ def run_hetsi(field, freq_index, freq_hz, meth, cfg):
     spacing = np.array([1, *(np.asarray(cfg["spacing_mm_xyz"], float) / 1000), 1])
     d_dims = (1, 2, 3)
 
-    ydx = hsi.diff.fd(y, spacing, axes=d_dims)
-    yddx = hsi.diff.fd(ydx, spacing, axes=d_dims)
+    # Same finite differences as AHI (diff_highorder, shared order/edge); Laplacian taken directly.
+    fd = dict(order=meth["order"], edge=meth["edge"])
+    ydx = dh.fd(y, spacing, d_dims, **fd)
     div = hsi.diff.diff_to_div(ydx)
     strain = hsi.diff.diff_to_st(ydx)
-    lapl = hsi.diff.diff_to_lapl(yddx)
-    gdiv = hsi.diff.fd(div, spacing, axes=d_dims)
+    lapl = dh.lapl_direct(y, spacing, d_dims, **fd)
+    gdiv = dh.fd(div, spacing, d_dims, **fd)
     div = np.ones_like(y, dtype=div.dtype) * div[..., None]
 
     target = -(2 * np.pi * freq_hz) ** 2 * y
@@ -291,7 +309,8 @@ def save_plot(path, gp, gpp, z, title):
 
 
 SUMMARY_FIELDS = ["run_id", "method", "frequency_hz", "offset_strategy", "noise_mode", "noise_level",
-                  "filter", "sigma_vox", "stencil", "curl", "runtime_s", "region", "voxels", "coverage_pct",
+                  "noise_seed", "filter", "sigma_vox", "fd_order", "fd_edge", "stencil", "curl", "train_seed",
+                  "runtime_s", "region", "voxels", "coverage_pct",
                   "Gp_true_kPa", "Gp_median_kPa", "Gp_median_error_pct", "Gp_mse_kPa2", "Gp_rmse_kPa",
                   "Gp_ratio_to_bg", "Gp_cnr", "Gpp_true_kPa", "Gpp_median_kPa", "Gpp_median_error_pct",
                   "Gpp_mse_kPa2", "Gpp_rmse_kPa"]
@@ -372,9 +391,11 @@ def run(cfg, only=None, dry_run=False):
         for row in metrics.values():
             summary_rows.setdefault(meth["method"], []).append({"run_id": rid, "method": meth["method"], "frequency_hz": freq_hz,
                                  "offset_strategy": prep["offset_strategy"], "noise_mode": prep["noise_mode"],
-                                 "noise_level": prep["noise_level"], "filter": prep["filter"],
-                                 "sigma_vox": prep["gaussian_sigma_vox"], "stencil": meth.get("stencil"),
-                                 "curl": meth.get("curl"), "runtime_s": round(runtime, 3), **row})
+                                 "noise_level": prep["noise_level"], "noise_seed": prep["noise_seed"],
+                                 "filter": prep["filter"], "sigma_vox": prep["gaussian_sigma_vox"],
+                                 "fd_order": meth["order"], "fd_edge": meth["edge"], "stencil": meth.get("stencil"),
+                                 "curl": meth.get("curl"), "train_seed": meth.get("train_seed"),
+                                 "runtime_s": round(runtime, 3), **row})
         bg, t1 = metrics["BG"], metrics["T1"]
         print(f"  {rid}: {runtime:5.2f} s | BG G' {bg.get('Gp_median_kPa', np.nan):5.2f} kPa"
               f" | T1 G' {t1.get('Gp_median_kPa', np.nan):5.2f} kPa")
@@ -431,6 +452,14 @@ def apply_overrides(cfg, args):
         cfg["ahi"]["curl"] = [c == "on" for c in args.curl]
     if args.epochs:
         cfg["hetsi"]["epochs"] = args.epochs
+    if args.orders:
+        cfg["derivatives"]["orders"] = args.orders
+    if args.edges:
+        cfg["derivatives"]["edges"] = args.edges
+    if args.noise_seeds:
+        cfg["noise_seeds"] = args.noise_seeds
+    if args.train_seeds:
+        cfg["hetsi"]["seeds"] = args.train_seeds
     if args.output:
         cfg["output_dir"] = args.output
     return cfg
@@ -447,6 +476,10 @@ def main():
     parser.add_argument("--filters", nargs="+", type=parse_filter, help="none or gauss<sigma>, e.g. none gauss1")
     parser.add_argument("--curl", nargs="+", choices=["off", "on"], help="AHI curl settings, e.g. off")
     parser.add_argument("--epochs", type=int, help="HetSI training epochs")
+    parser.add_argument("--orders", nargs="+", type=int, help="finite-difference order(s) for both methods, e.g. 2 4 6")
+    parser.add_argument("--edges", nargs="+", choices=["shifted", "shrink"], help="finite-difference edge handling")
+    parser.add_argument("--noise-seeds", nargs="+", type=int, help="noise realisations, e.g. 0 1 2 3 4")
+    parser.add_argument("--train-seeds", nargs="+", type=int, help="HetSI training seeds, e.g. 0 1 2")
     parser.add_argument("--output", help="output folder (default from CONFIG)")
     args = parser.parse_args()
 

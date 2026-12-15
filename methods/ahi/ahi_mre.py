@@ -26,11 +26,12 @@ Units: SI (voxel size in metres, density in kg/m^3, G* in Pa).
 import argparse
 import warnings
 import sys
+from pathlib import Path
 import numpy as np
 import scipy.io as sio
 from scipy import ndimage
 
-sys.path.append("../functions") # Add top level dir
+sys.path.append(str(Path(__file__).resolve().parents[2] / "functions"))  # repo/functions, works from any folder
 
 import diff_highorder as dh
 

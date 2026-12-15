@@ -32,7 +32,7 @@ def main():
     tstart = time.time()
 
     fpath = r"./data/raw" # Input data path: CHANGE to the folder with four_target_phantom.mat (in this repo: data/raw)
-    tpath = "/results/" # Target data path (outputs)
+    tpath = "./results/files/hetsi_kv_inversion/" # Target data path (outputs), inside the repo
     
     y_data = hsi.data.loadBioqicFEM(fpath)
     

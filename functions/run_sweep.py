@@ -55,13 +55,13 @@ CONFIG = {
     # Preprocessing (shared by all methods). Each entry is one setting.
     "offset_strategies": ["none"],      # "none", "mean", "polynomial"  (team still to choose one)
     "polynomial_degree": 1,
-    "noise_levels": [                    # 3 noise levels (10 Dec meeting). PLACEHOLDER values: Davide to set.
+    "noise_levels": [                    # 3 noise levels chosen by Davide (literature SNR 20-30 dB)
         {"mode": "none", "level": None},
         {"mode": "snr", "level": 30},    # SNR in dB
         {"mode": "snr", "level": 20},
     ],
     "noise_seed": 0,                     # fixed so every method gets exactly the same noisy field
-    "filters": [                         # 3 filter settings (10 Dec meeting). PLACEHOLDER values: Davide to set.
+    "filters": [                         # 3 filter settings chosen by Davide: none, sigma 1, sigma 2
         {"filter": "none", "sigma_vox": 0},
         {"filter": "gaussian", "sigma_vox": 1.0},
         {"filter": "gaussian", "sigma_vox": 2.0},
@@ -73,7 +73,7 @@ CONFIG = {
         "enabled": True,
         "frequencies_hz": [50, 60, 70, 80, 90, 100],
         "stencils": [3],                 # finite-difference stencil width; >3 needs Tomas's AHI update
-        "curl": [False, True],
+        "curl": [False],      # curl off: phantom has almost no compression 
     },
     "hetsi": {
         "enabled": False,                # about 20-30 min per run on a laptop: keep this list short

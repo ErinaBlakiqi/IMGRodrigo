@@ -131,14 +131,15 @@ def ahi_summary():
         return out
     with open(path, newline="") as fh:
         for r in csv.DictReader(fh):
-            key = (r["noise_mode"], r["noise_level"] or "", r["filter"], str(float(r["sigma_vox"])),
+            level = str(float(r["noise_level"])) if r["noise_level"] else ""     # "30" and "30.0" are the same level
+            key = (r["noise_mode"], level, r["filter"], str(float(r["sigma_vox"])),
                    int(float(r["frequency_hz"])), r["curl"] == "True", r["region"])
             out[key] = float(r["Gp_median_kPa"]) if r["Gp_median_kPa"] not in ("", "nan") else np.nan
     return out
 
 
 def ahi_lookup(table, prep, freq, use_curl, region):
-    key = (prep["noise_mode"], "" if prep["noise_level"] is None else str(prep["noise_level"]),
+    key = (prep["noise_mode"], "" if prep["noise_level"] is None else str(float(prep["noise_level"])),
            prep["filter"], str(float(prep["gaussian_sigma_vox"])), freq, use_curl, region)
     return table.get(key, np.nan)
 

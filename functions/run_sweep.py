@@ -13,11 +13,13 @@ Command-line options override CONFIG for one run, without editing this file:
     python functions/run_sweep.py --methods ahi --noise none snr30 --filters gauss1 --curl off
     python functions/run_sweep.py --methods ahi --noise snr30 --noise-seeds 0 1 2 3 4 5 6 7 8 9
     python functions/run_sweep.py --methods ahi hetsi --orders 2 4      # same stencil for both methods
+    python functions/run_sweep.py --methods hetsi --hetsi-modes kv_all  # HetSI on all 6 frequencies with Kelvin-Voigt
     python functions/run_sweep.py --help              # all options
 
 Pipeline per combination:
     raw u_ft -> shared preprocessing (offset, noise, filter; once per preprocessing setting)
              -> method (AHI or HetSI) per frequency, with the SAME finite differences for both
+                (HetSI mode "kv_all": one fit on all frequencies with Kelvin-Voigt, metrics per frequency)
              -> G' and G'' maps, regional metrics against the ground truth, runtime
 """
 
@@ -97,6 +99,9 @@ CONFIG = {
         "hidden_layers": [512, 512, 512, 512],
         "eps_dyn": 1e-3,
         "seeds": [0],                    # training seeds; several give HetSI's run-to-run spread
+        "modes": ["single"],             # "single": one frequency per run, no Kelvin-Voigt (like AHI; uses frequencies_hz)
+                                         # "kv_all": one run on ALL frequencies with Kelvin-Voigt, G*/rho = a + i w b
+                                         #           (Hampus); results in <output_dir>/hetsi_kv6/, metrics per frequency
         "device": "auto",                # "auto" = cuda if available, else cpu
     },
 
@@ -146,16 +151,23 @@ def method_settings(cfg):
                        "stencil": 2 * (order // 2) + 1, "curl": use_curl}
         if cfg["hetsi"]["enabled"]:
             h = cfg["hetsi"]
-            for freq, seed in product(h["frequencies_hz"], h["seeds"]):
-                yield {"method": "hetsi", "frequency_hz": freq, "order": order, "edge": edge,
-                       "train_seed": seed}
+            modes = h.get("modes", ["single"])
+            if "single" in modes:
+                for freq, seed in product(h["frequencies_hz"], h["seeds"]):
+                    yield {"method": "hetsi", "frequency_hz": freq, "order": order, "edge": edge,
+                           "train_seed": seed}
+            if "kv_all" in modes:
+                for seed in h["seeds"]:
+                    yield {"method": "hetsi_kv6", "frequency_hz": "all", "order": order, "edge": edge,
+                           "train_seed": seed}
 
 
 def run_id(prep, meth):
     noise = "none" if prep["noise_mode"] == "none" else \
         f"{prep['noise_mode']}{prep['noise_level']:g}-s{prep['noise_seed']}"
     filt = "none" if prep["filter"] == "none" else f"{prep['filter']}{prep['gaussian_sigma_vox']:g}"
-    rid = (f"{meth['method']}_f{meth['frequency_hz']:g}_off-{prep['offset_strategy']}_noise-{noise}"
+    freq = meth["frequency_hz"] if meth["frequency_hz"] == "all" else f"{meth['frequency_hz']:g}"
+    rid = (f"{meth['method']}_f{freq}_off-{prep['offset_strategy']}_noise-{noise}"
            f"_filt-{filt}_fd{meth['order']}-{meth['edge']}")
     if meth["method"] == "ahi":
         rid += f"_curl{int(meth['curl'])}"
@@ -245,6 +257,80 @@ def run_hetsi(field, freq_index, freq_hz, meth, cfg):
     _, _, _, p, _ = model.full_pred(use_batched_limit=True, batch_size=h["batch_size"])
     c = p[..., spec.index("hlapl")].detach().cpu().numpy().reshape(p.shape[0], -1).mean(-1)
     c = c.reshape(field.shape[1:4])
+    g = cfg["rho_kg_m3"] * c / 1000                                      # kPa
+    return g.real, g.imag
+
+
+def run_hetsi_kv_all(field, meth, cfg):
+    """HetSI inversion on ALL frequencies at once with the Kelvin-Voigt model (Hampus's set-up).
+
+    Same derivatives, network and training as run_hetsi; the only differences are that all frequencies
+    are fitted together and HetSI's freq_kelvin makes G*(f)/rho = a + i*2*pi*f*b per voxel, so G' is one
+    map for all frequencies and G'' grows linearly with frequency.
+    Returns G' and G'' in kPa with shape (n_freq, x, y, z), in the order of FREQUENCIES_HZ.
+    """
+    h = cfg["hetsi"]
+    candidates = [(ROOT / h["hetsi_path"]).resolve(), ROOT / "hetsi", ROOT.parent / "hetsi"]
+    hetsi_dir = next((d for d in candidates if (d / "hetsi" / "model.py").exists()), None)
+    if hetsi_dir is None:
+        raise NotImplementedError("HetSI code not found next to or inside the repo (set hetsi.hetsi_path in CONFIG)")
+    if str(hetsi_dir) not in sys.path:
+        sys.path.insert(0, str(hetsi_dir))
+    try:
+        import torch
+        import hetsi as hsi
+    except ImportError as err:
+        raise NotImplementedError(f"HetSI needs PyTorch and the HetSI package ({err})")
+
+    torch.manual_seed(meth["train_seed"])
+    np.random.seed(meth["train_seed"])
+    device = torch.device("cuda" if h["device"] == "auto" and torch.cuda.is_available()
+                          else ("cpu" if h["device"] == "auto" else h["device"]))
+
+    freqs = list(FREQUENCIES_HZ)
+    y = field.astype(np.complex128)                                       # (n_freq, x, y, z, component)
+    spacing = np.array([1, *(np.asarray(cfg["spacing_mm_xyz"], float) / 1000), 1])
+    d_dims = (1, 2, 3)
+    fd = dict(order=meth["order"], edge=meth["edge"])                     # same finite differences as AHI
+    ydx = dh.fd(y, spacing, d_dims, **fd)
+    div = hsi.diff.diff_to_div(ydx)
+    strain = hsi.diff.diff_to_st(ydx)
+    lapl = dh.lapl_direct(y, spacing, d_dims, **fd)
+    gdiv = dh.fd(div, spacing, d_dims, **fd)
+    div = np.ones_like(y, dtype=div.dtype) * div[..., None]
+
+    w = 2 * np.pi * np.asarray(freqs, float).reshape(-1, 1, 1, 1, 1)
+    target = -(w ** 2) * y
+    tstd = np.abs(target).std()
+
+    def as_tensor(a):
+        t = torch.tensor(a, dtype=torch.complex64, device=device)
+        return hsi.utils.reshape_data(t, reshape_dims=d_dims)
+
+    dynamic = [hsi.model.HLaplBasis(as_tensor(strain) / tstd, as_tensor(lapl) / tstd, eps=h["eps_dyn"], device=device),
+               hsi.model.HGDivBasis(as_tensor(gdiv) / tstd, as_tensor(div) / tstd, eps=h["eps_dyn"], device=device)]
+    library = [np.zeros_like(y)]
+    spec = ["zeros", "hlapl", "hgdiv"]
+
+    pred = hsi.networks.RFFMLP([3, *h["hidden_layers"], len(library) + len(dynamic)],
+                               activation=torch.nn.GELU(), dtype=torch.complex64,
+                               scale=h["rff_scale"]).to(device)
+    kelvin = hsi.model.freq_kelvin(freqs).to(device)
+    opt = torch.optim.Adam(pred.parameters(), lr=h["learning_rate"])
+    sch = torch.optim.lr_scheduler.ExponentialLR(opt, gamma=h["lr_decay"])
+
+    x = hsi.utils.gen_coord_grid(y, spacing)
+    x = np.delete(x, [0, 4], axis=-1)
+    model = hsi.model.HetSI(y_data=target, x_data=x, b_data=library, fixed_dims=(0, 4),
+                            dtype=torch.complex64, self_grad=True, dynamic=dynamic)
+    model.setup(pred, opt, hsi.loss.CMSE(), hsi.loss.mL1Reg(h["l1"]), sch, kelvin, 100,
+                batch_size=h["batch_size"])
+    model.regress(epochs=h["epochs"])
+
+    _, _, _, p, _ = model.full_pred(use_batched_limit=True, batch_size=h["batch_size"])
+    c = p[..., spec.index("hlapl")].detach().cpu().numpy()
+    c = c.reshape(c.shape[0], c.shape[1], -1).mean(-1)                   # (voxels, n_freq)
+    c = np.moveaxis(c, 1, 0).reshape(len(freqs), *field.shape[1:4])
     g = cfg["rho_kg_m3"] * c / 1000                                      # kPa
     return g.real, g.imag
 
@@ -347,25 +433,33 @@ def run(cfg, only=None, dry_run=False):
         field, prep_meta = cache[key]
 
         rid = run_id(prep, meth)
-        freq_hz = meth["frequency_hz"]
-        if freq_hz not in FREQUENCIES_HZ:
-            raise ValueError(f"{freq_hz} Hz is not in the data ({FREQUENCIES_HZ})")
-        k = FREQUENCIES_HZ.index(freq_hz)
-        truth_gpp = 2 * np.pi * freq_hz * cfg["viscosity_pa_s"] / 1000 * np.ones_like(truth_gp)
+        joint = meth["frequency_hz"] == "all"                 # HetSI kv_all: one fit, all frequencies
+        freqs_out = list(FREQUENCIES_HZ) if joint else [meth["frequency_hz"]]
+        for f in freqs_out:
+            if f not in FREQUENCIES_HZ:
+                raise ValueError(f"{f} Hz is not in the data ({FREQUENCIES_HZ})")
 
         t0 = time.perf_counter()
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", RuntimeWarning)
-                gp, gpp = METHODS[meth["method"]](field, k, freq_hz, meth, cfg)
+                if joint:
+                    gp_all, gpp_all = run_hetsi_kv_all(field, meth, cfg)
+                else:
+                    k = FREQUENCIES_HZ.index(meth["frequency_hz"])
+                    gp, gpp = METHODS[meth["method"]](field, k, meth["frequency_hz"], meth, cfg)
+                    gp_all, gpp_all = gp[None], gpp[None]
         except NotImplementedError as err:
             print(f"  skip {rid}: {err}")
             continue
         runtime = time.perf_counter() - t0
 
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            metrics = region_metrics(gp, gpp, truth_gp, truth_gpp, labels, valid)
+        metrics_by_freq = {}
+        for i, freq_hz in enumerate(freqs_out):
+            truth_gpp = 2 * np.pi * freq_hz * cfg["viscosity_pa_s"] / 1000 * np.ones_like(truth_gp)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                metrics_by_freq[freq_hz] = region_metrics(gp_all[i], gpp_all[i], truth_gp, truth_gpp, labels, valid)
 
         run_dir = out_dir / meth["method"] / "runs" / rid
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -376,28 +470,36 @@ def run(cfg, only=None, dry_run=False):
             "config": cfg,                       # full CONFIG, so --rerun needs nothing else
             "preprocessing": prep,
             "method": meth,
-            "frequency_index": k,
+            "frequency_index": None if joint else FREQUENCIES_HZ.index(meth["frequency_hz"]),
             "runtime_s": runtime,
             "preprocessing_diagnostics": prep_meta,
             "input_sha1": hashlib.sha1((ROOT / cfg["input_mat"]).read_bytes()).hexdigest(),
-            "metrics": metrics,
+            "metrics": metrics_by_freq if joint else metrics_by_freq[freqs_out[0]],
         }
         (run_dir / "metadata.json").write_text(json.dumps(metadata, indent=2, default=float))
         if cfg["save_maps"]:
-            np.savez_compressed(run_dir / "maps.npz", Gp_kPa=gp.astype(np.float32), Gpp_kPa=gpp.astype(np.float32))
+            if joint:                                     # (n_freq, x, y, z) plus the frequency list
+                np.savez_compressed(run_dir / "maps.npz", Gp_kPa=gp_all.astype(np.float32),
+                                    Gpp_kPa=gpp_all.astype(np.float32), frequencies_hz=np.asarray(freqs_out))
+            else:
+                np.savez_compressed(run_dir / "maps.npz", Gp_kPa=gp_all[0].astype(np.float32),
+                                    Gpp_kPa=gpp_all[0].astype(np.float32))
         if cfg["save_plots"]:
-            save_plot(run_dir / "slice.png", gp, gpp, cfg["plot_slice_z"], rid)
+            save_plot(run_dir / "slice.png", gp_all[0], gpp_all[0], cfg["plot_slice_z"],
+                      rid + (f" ({freqs_out[0]} Hz)" if joint else ""))
 
-        for row in metrics.values():
-            summary_rows.setdefault(meth["method"], []).append({"run_id": rid, "method": meth["method"], "frequency_hz": freq_hz,
-                                 "offset_strategy": prep["offset_strategy"], "noise_mode": prep["noise_mode"],
-                                 "noise_level": prep["noise_level"], "noise_seed": prep["noise_seed"],
-                                 "filter": prep["filter"], "sigma_vox": prep["gaussian_sigma_vox"],
-                                 "fd_order": meth["order"], "fd_edge": meth["edge"], "stencil": meth.get("stencil"),
-                                 "curl": meth.get("curl"), "train_seed": meth.get("train_seed"),
-                                 "runtime_s": round(runtime, 3), **row})
+        for freq_hz in freqs_out:
+            for row in metrics_by_freq[freq_hz].values():
+                summary_rows.setdefault(meth["method"], []).append({"run_id": rid, "method": meth["method"], "frequency_hz": freq_hz,
+                                     "offset_strategy": prep["offset_strategy"], "noise_mode": prep["noise_mode"],
+                                     "noise_level": prep["noise_level"], "noise_seed": prep["noise_seed"],
+                                     "filter": prep["filter"], "sigma_vox": prep["gaussian_sigma_vox"],
+                                     "fd_order": meth["order"], "fd_edge": meth["edge"], "stencil": meth.get("stencil"),
+                                     "curl": meth.get("curl"), "train_seed": meth.get("train_seed"),
+                                     "runtime_s": round(runtime, 3), **row})
+        metrics = metrics_by_freq[freqs_out[0]]
         bg, t1 = metrics["BG"], metrics["T1"]
-        print(f"  {rid}: {runtime:5.2f} s | BG G' {bg.get('Gp_median_kPa', np.nan):5.2f} kPa"
+        print(f"  {rid}: {runtime:5.2f} s | {freqs_out[0]} Hz | BG G' {bg.get('Gp_median_kPa', np.nan):5.2f} kPa"
               f" | T1 G' {t1.get('Gp_median_kPa', np.nan):5.2f} kPa")
 
     for method, rows in summary_rows.items():
@@ -460,6 +562,8 @@ def apply_overrides(cfg, args):
         cfg["noise_seeds"] = args.noise_seeds
     if args.train_seeds:
         cfg["hetsi"]["seeds"] = args.train_seeds
+    if args.hetsi_modes:
+        cfg["hetsi"]["modes"] = args.hetsi_modes
     if args.output:
         cfg["output_dir"] = args.output
     return cfg
@@ -480,6 +584,8 @@ def main():
     parser.add_argument("--edges", nargs="+", choices=["shifted", "shrink"], help="finite-difference edge handling")
     parser.add_argument("--noise-seeds", nargs="+", type=int, help="noise realisations, e.g. 0 1 2 3 4")
     parser.add_argument("--train-seeds", nargs="+", type=int, help="HetSI training seeds, e.g. 0 1 2")
+    parser.add_argument("--hetsi-modes", nargs="+", choices=["single", "kv_all"],
+                        help="HetSI: single (one frequency per run) and/or kv_all (all frequencies, Kelvin-Voigt)")
     parser.add_argument("--output", help="output folder (default from CONFIG)")
     args = parser.parse_args()
 

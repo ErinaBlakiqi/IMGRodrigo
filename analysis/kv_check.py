@@ -39,6 +39,7 @@ for sub in ("functions", "preprocessing", "methods/ahi"):
 
 from run_sweep import CONFIG, preprocessing_settings, region_metrics   # noqa: E402
 from preprocessing_shared import FREQUENCIES_HZ, preprocess              # noqa: E402
+import diff_highorder as dh                                              # noqa: E402
 
 RUNS = {"D": ([50], True), "B": (list(FREQUENCIES_HZ), False), "A": (list(FREQUENCIES_HZ), True)}
 OUT = ROOT / "results" / "kv_check"
@@ -55,11 +56,12 @@ def load_hetsi():
     raise SystemExit("HetSI code not found (expected ../hetsi or ./hetsi)")
 
 
-def run_hetsi(field, freqs, kv, epochs, torch, hsi):
+def run_hetsi(field, freqs, kv, epochs, torch, hsi, shared=True):
     """HetSI inversion mode on the given frequencies; returns G', G'' maps in kPa, shape (nf, x, y, z)."""
     h = CONFIG["hetsi"]
-    torch.manual_seed(h["seed"])
-    np.random.seed(h["seed"])
+    seed = h.get("seed", h.get("seeds", [0])[0])     # the sweep config now lists training seeds
+    torch.manual_seed(seed)
+    np.random.seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"  device: {device}")
 
@@ -67,12 +69,20 @@ def run_hetsi(field, freqs, kv, epochs, torch, hsi):
     y = field[idx].astype(np.complex128)                                  # (nf, x, y, z, component)
     spacing = np.array([1, *(np.asarray(CONFIG["spacing_mm_xyz"], float) / 1000), 1])
     d_dims = (1, 2, 3)
-    ydx = hsi.diff.fd(y, spacing, axes=d_dims)
-    yddx = hsi.diff.fd(ydx, spacing, axes=d_dims)
-    div = hsi.diff.diff_to_div(ydx)
-    strain = hsi.diff.diff_to_st(ydx)
-    lapl = hsi.diff.diff_to_lapl(yddx)
-    gdiv = hsi.diff.fd(div, spacing, axes=d_dims)
+    if shared:                                       # same finite differences as AHI and the main sweep
+        fd = dict(order=2, edge="shifted")
+        ydx = dh.fd(y, spacing, d_dims, **fd)
+        div = hsi.diff.diff_to_div(ydx)
+        strain = hsi.diff.diff_to_st(ydx)
+        lapl = dh.lapl_direct(y, spacing, d_dims, **fd)
+        gdiv = dh.fd(div, spacing, d_dims, **fd)
+    else:                                            # HetSI's original derivatives (first derivative twice)
+        ydx = hsi.diff.fd(y, spacing, axes=d_dims)
+        yddx = hsi.diff.fd(ydx, spacing, axes=d_dims)
+        div = hsi.diff.diff_to_div(ydx)
+        strain = hsi.diff.diff_to_st(ydx)
+        lapl = hsi.diff.diff_to_lapl(yddx)
+        gdiv = hsi.diff.fd(div, spacing, axes=d_dims)
     div = np.ones_like(y, dtype=div.dtype) * div[..., None]
 
     w = 2 * np.pi * np.asarray(freqs, float).reshape(-1, 1, 1, 1, 1)
@@ -117,7 +127,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", nargs="+", default=["D", "B", "A"], choices=list(RUNS))
     ap.add_argument("--epochs", type=int, default=CONFIG["hetsi"]["epochs"])
+    ap.add_argument("--derivatives", choices=["shared", "original"], default="shared",
+                    help="shared: order-2 shifted FD as in the main sweep (default); original: HetSI's own")
     args = ap.parse_args()
+    shared = args.derivatives == "shared"
+    out = OUT if not shared else ROOT / "results" / "kv_check_shared"
 
     torch, hsi = load_hetsi()
     raw = loadmat(ROOT / CONFIG["input_mat"])["u_ft"]
@@ -129,15 +143,15 @@ def main():
     depth = ndimage.distance_transform_edt(labels == 1)                  # voxels from the T1 edge (2D per slice is
     core, rim = valid & (depth >= 4), valid & (labels == 1) & (depth <= 2)   # close enough: T1 is a cylinder in z)
 
-    OUT.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     rows = []
     for name in args.runs:
         freqs, kv = RUNS[name]
         print(f"run {name}: {len(freqs)} frequencies, Kelvin-Voigt {'on' if kv else 'off'}, {args.epochs} epochs")
         t0 = time.perf_counter()
-        gp, gpp = run_hetsi(field, freqs, kv, args.epochs, torch, hsi)
+        gp, gpp = run_hetsi(field, freqs, kv, args.epochs, torch, hsi, shared)
         minutes = (time.perf_counter() - t0) / 60
-        rdir = OUT / name
+        rdir = out / name
         rdir.mkdir(exist_ok=True)
         np.savez_compressed(rdir / "maps.npz", Gp_kPa=gp.astype(np.float32), Gpp_kPa=gpp.astype(np.float32),
                             freqs=np.asarray(freqs))
@@ -168,7 +182,7 @@ def main():
 
         # write after every run, so a later crash keeps the finished ones
         old = []
-        sfile = OUT / "summary.csv"
+        sfile = out / "summary.csv"
         if sfile.exists():
             with open(sfile, newline="") as fh:
                 old = [r for r in csv.DictReader(fh) if r["run"] not in {x["run"] for x in rows}]
@@ -176,7 +190,7 @@ def main():
             wr = csv.DictWriter(fh, fieldnames=list(rows[0]))
             wr.writeheader()
             wr.writerows(old + rows)
-    print(f"\nwrote {OUT / 'summary.csv'}")
+    print(f"\nwrote {out / 'summary.csv'}")
 
 
 if __name__ == "__main__":

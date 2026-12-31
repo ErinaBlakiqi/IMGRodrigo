@@ -1,0 +1,20 @@
+18 runs
+  hetsi_f50_off-none_noise-none_filt-none_fd2-shifted_ts0: 497.58 s | 50 Hz | BG G'  2.31 kPa | T1 G'  5.92 kPa
+  hetsi_f60_off-none_noise-none_filt-none_fd2-shifted_ts0: 615.18 s | 60 Hz | BG G'  2.37 kPa | T1 G'  6.22 kPa
+  hetsi_f50_off-none_noise-none_filt-gaussian1_fd2-shifted_ts0: 734.14 s | 50 Hz | BG G'  2.77 kPa | T1 G'  6.23 kPa
+  hetsi_f60_off-none_noise-none_filt-gaussian1_fd2-shifted_ts0: 711.31 s | 60 Hz | BG G'  2.74 kPa | T1 G'  6.92 kPa
+  hetsi_f50_off-none_noise-none_filt-gaussian2_fd2-shifted_ts0: 613.42 s | 50 Hz | BG G'  2.86 kPa | T1 G'  5.22 kPa
+  hetsi_f60_off-none_noise-none_filt-gaussian2_fd2-shifted_ts0: 649.69 s | 60 Hz | BG G'  2.97 kPa | T1 G'  6.84 kPa
+  hetsi_f50_off-none_noise-snr30-s0_filt-none_fd2-shifted_ts0: 549.81 s | 50 Hz | BG G'  0.14 kPa | T1 G'  0.04 kPa
+  hetsi_f60_off-none_noise-snr30-s0_filt-none_fd2-shifted_ts0: 539.96 s | 60 Hz | BG G'  0.05 kPa | T1 G'  0.05 kPa
+  hetsi_f50_off-none_noise-snr30-s0_filt-gaussian1_fd2-shifted_ts0: 502.33 s | 50 Hz | BG G'  2.69 kPa | T1 G'  5.02 kPa
+  hetsi_f60_off-none_noise-snr30-s0_filt-gaussian1_fd2-shifted_ts0: 525.89 s | 60 Hz | BG G'  2.71 kPa | T1 G'  5.16 kPa
+  hetsi_f50_off-none_noise-snr30-s0_filt-gaussian2_fd2-shifted_ts0: 730.48 s | 50 Hz | BG G'  2.93 kPa | T1 G'  5.29 kPa
+  hetsi_f60_off-none_noise-snr30-s0_filt-gaussian2_fd2-shifted_ts0: 688.00 s | 60 Hz | BG G'  2.96 kPa | T1 G'  6.75 kPa
+  hetsi_f50_off-none_noise-snr20-s0_filt-none_fd2-shifted_ts0: 732.59 s | 50 Hz | BG G'  0.03 kPa | T1 G'  0.01 kPa
+  hetsi_f60_off-none_noise-snr20-s0_filt-none_fd2-shifted_ts0: 670.29 s | 60 Hz | BG G'  0.03 kPa | T1 G'  0.03 kPa
+  hetsi_f50_off-none_noise-snr20-s0_filt-gaussian1_fd2-shifted_ts0: 659.45 s | 50 Hz | BG G'  2.13 kPa | T1 G'  1.27 kPa
+  hetsi_f60_off-none_noise-snr20-s0_filt-gaussian1_fd2-shifted_ts0: 657.17 s | 60 Hz | BG G'  2.28 kPa | T1 G'  2.82 kPa
+  hetsi_f50_off-none_noise-snr20-s0_filt-gaussian2_fd2-shifted_ts0: 660.13 s | 50 Hz | BG G'  2.93 kPa | T1 G'  5.28 kPa
+  hetsi_f60_off-none_noise-snr20-s0_filt-gaussian2_fd2-shifted_ts0: 551.78 s | 60 Hz | BG G'  2.97 kPa | T1 G'  6.37 kPa
+wrote runs_low_freq\hetsi\summary.csv (18 new or updated runs, 0 earlier runs kept)

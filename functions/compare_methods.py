@@ -12,17 +12,29 @@ BOX = ROOT / "results/files/box_comparison_6dec/box_Gprime_maps.npz"
 REGIONS = ("BG", "T1", "T2", "T3", "T4")
 
 
+def from_gpu_script(meta):
+    # The all-frequency runs made on the GPU store their settings in a flatter format
+    # (fd_order, fd_edge, frequencies_hz, ... and no "method"/"config"). Convert it.
+    meta = dict(meta)
+    meta["method"] = {"method": "hetsi_kv6", "frequency_hz": "all", "order": meta["fd_order"],
+                      "edge": meta["fd_edge"], "train_seed": meta.get("train_seed", 0)}
+    meta.setdefault("config", {"save_maps": True})
+    return meta
+
+
 def read_runs(folder, method):
     for path in sorted((folder / method / "runs").glob("*/metadata.json")):
         meta = json.loads(path.read_text(encoding="utf-8"))
+        if "method" not in meta and "fd_order" in meta:
+            meta = from_gpu_script(meta)
         maps = path.with_name("maps.npz")
-        if meta["method"]["method"] != method or not meta["config"]["save_maps"] or not maps.exists():
+        if meta["method"]["method"] != method or not meta["config"].get("save_maps", True) or not maps.exists():
             print(f"Skipping {path.parent.name}: no matching saved maps")
             continue
         yield meta, maps
 
 
-def conditions(meta):
+def conditions(meta, with_frequency=True):
     cfg = meta["config"]
     prep = meta["preprocessing"].copy()
     if prep["noise_mode"] == "none":
@@ -30,16 +42,32 @@ def conditions(meta):
     if prep["offset_strategy"] != "polynomial":
         prep.pop("polynomial_degree")
     method = meta["method"]
-    return (meta["input_sha1"], meta["frequency_index"], method["frequency_hz"],
+    frequency = (meta["frequency_index"], method["frequency_hz"]) if with_frequency else ()
+    return (meta["input_sha1"], *frequency,
             method.get("order"), method.get("edge"),            # both methods must use the same derivatives
             prep, cfg["rho_kg_m3"], cfg["viscosity_pa_s"], (ROOT / cfg["masks_npz"]).resolve())
 
 
-def sweep_pairs(folder):
-    hetsi_runs = list(read_runs(folder, "hetsi"))
+def joint_conditions(meta):
+    # For all-frequency HetSI: same preprocessing and derivatives as the AHI run (frequency is not matched).
+    prep = meta["preprocessing"].copy()
+    if prep["noise_mode"] == "none":
+        prep.pop("noise_seed")
+    if prep["offset_strategy"] != "polynomial":
+        prep.pop("polynomial_degree")
+    return (meta["method"].get("order"), meta["method"].get("edge"), prep)
+
+
+def sweep_pairs(folder, hetsi_method="hetsi"):
+    # hetsi_method "hetsi": one HetSI run per frequency, matched to the AHI run of the same frequency.
+    # hetsi_method "hetsi_kv6": one HetSI run on all frequencies (Kelvin-Voigt); its map at the AHI
+    # frequency is used, so every AHI run is matched on everything except the frequency.
+    joint = hetsi_method == "hetsi_kv6"
+    hetsi_runs = list(read_runs(folder, hetsi_method))
     for ahi, ahi_path in read_runs(folder, "ahi"):
-        key = conditions(ahi)
-        matches = [(meta, path) for meta, path in hetsi_runs if conditions(meta) == key]
+        key = joint_conditions(ahi) if joint else conditions(ahi)
+        matches = [(meta, path) for meta, path in hetsi_runs
+                   if (joint_conditions(meta) if joint else conditions(meta)) == key]
         if len(matches) > 1:                                 # several HetSI training seeds: compare with seed 0
             matches = [(meta, path) for meta, path in matches if meta["method"].get("train_seed", 0) == 0]
         if len(matches) != 1:
@@ -48,15 +76,22 @@ def sweep_pairs(folder):
         hetsi, hetsi_path = matches[0]
         cfg = ahi["config"]
         hz = ahi["method"]["frequency_hz"]
-        info = {"ahi_run": ahi["run_id"], "hetsi_run": hetsi["run_id"], "frequency_hz": hz,
+        info = {"ahi_run": ahi["run_id"], "hetsi_run": hetsi["run_id"], "hetsi_method": hetsi_method,
+                "frequency_hz": hz,
                 "stencil": ahi["method"]["stencil"], "curl": ahi["method"]["curl"],
                 **ahi["preprocessing"]}
         with np.load(ROOT / cfg["masks_npz"]) as masks, np.load(ahi_path) as a, np.load(hetsi_path) as h:
             labels = masks["labels"]
             loss = np.full(labels.shape, 2 * np.pi * hz * cfg["viscosity_pa_s"] / 1000)
+            h_gp, h_gpp = h["Gp_kPa"], h["Gpp_kPa"]
+            if joint:                                        # maps are (frequency, x, y, z)
+                freqs = h["frequencies_hz"] if "frequencies_hz" in h.files else hetsi["frequencies_hz"]
+                k = [float(f) for f in freqs].index(float(hz))
+                h_gp = h_gp[k] if h_gp.ndim == 4 else h_gp    # G' (mu) may be stored once for all frequencies
+                h_gpp = h_gpp[k] if h_gpp.ndim == 4 else h_gpp
             yield info, labels, masks["valid"], (
-                (masks["gt_Gp_kPa"], a["Gp_kPa"], h["Gp_kPa"]),
-                (loss, a["Gpp_kPa"], h["Gpp_kPa"]),
+                (masks["gt_Gp_kPa"], a["Gp_kPa"], h_gp),
+                (loss, a["Gpp_kPa"], h_gpp),
             )
 
 
@@ -132,6 +167,8 @@ def compare(info, labels, valid, maps, z, output):
             noise += f" {info['noise_level']:g}"
         setup = (f"Offset {info['offset_strategy']}   ·   Noise {noise}   ·   σ {info['gaussian_sigma_vox']:g} vox"
                  f"   ·   Stencil {info['stencil']}   ·   Curl {'on' if info['curl'] else 'off'}")
+        if info.get("hetsi_method") == "hetsi_kv6":
+            setup += "   ·   HetSI all frequencies (Kelvin–Voigt)"
     else:
         setup = "Plain AHI and multifrequency HetSI (Kelvin–Voigt)"
     fig.suptitle(f"{info['frequency_hz']:g} Hz    |    z = {z}    |    {setup}", fontsize=13)
@@ -159,10 +196,19 @@ def main():
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--sweep", type=Path, default=ROOT / "results/sweep", help="Sweep output directory")
     inputs.add_argument("--box", action="store_true", help="Use archived plain AHI and multifrequency HetSI KV maps")
+    parser.add_argument("--hetsi", choices=["single", "kv6"], default="single",
+                        help="HetSI runs to compare with AHI: single (one per frequency, default) "
+                             "or kv6 (all frequencies with Kelvin-Voigt)")
     parser.add_argument("--z", type=int, default=5, help="Slice for figures only")
     args = parser.parse_args()
-    pairs = box_pairs() if args.box else sweep_pairs(args.sweep)
-    output = ROOT / "results/comparison/box" if args.box else args.sweep / "comparison"
+    hetsi_method = "hetsi_kv6" if args.hetsi == "kv6" else "hetsi"
+    pairs = box_pairs() if args.box else sweep_pairs(args.sweep, hetsi_method)
+    if args.box:
+        output = ROOT / "results/comparison/box"
+    elif args.hetsi == "kv6":
+        output = ROOT / "results/comparison/kv6"
+    else:
+        output = args.sweep / "comparison"
     rows = []
     for info, labels, valid, maps in pairs:
         output.mkdir(parents=True, exist_ok=True)

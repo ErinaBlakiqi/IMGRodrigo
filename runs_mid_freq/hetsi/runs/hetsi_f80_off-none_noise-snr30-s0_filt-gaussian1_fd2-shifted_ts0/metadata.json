@@ -1,0 +1,270 @@
+{
+  "run_id": "hetsi_f80_off-none_noise-snr30-s0_filt-gaussian1_fd2-shifted_ts0",
+  "git_commit": "1f26dd0-dirty",
+  "created": "2027-01-02 20:01:47",
+  "config": {
+    "input_mat": "data/raw/four_target_phantom.mat",
+    "masks_npz": "results/files/box_comparison_6dec/box_Gprime_maps.npz",
+    "output_dir": "runs_mid_freq",
+    "offset_strategies": [
+      "none"
+    ],
+    "polynomial_degree": 1,
+    "noise_levels": [
+      {
+        "mode": "none",
+        "level": null
+      },
+      {
+        "mode": "snr",
+        "level": 30
+      },
+      {
+        "mode": "snr",
+        "level": 20
+      }
+    ],
+    "noise_seeds": [
+      0
+    ],
+    "filters": [
+      {
+        "filter": "none",
+        "sigma_vox": 0
+      },
+      {
+        "filter": "gaussian",
+        "sigma_vox": 1.0
+      },
+      {
+        "filter": "gaussian",
+        "sigma_vox": 2.0
+      }
+    ],
+    "derivatives": {
+      "orders": [
+        2
+      ],
+      "edges": [
+        "shifted"
+      ]
+    },
+    "ahi": {
+      "enabled": false,
+      "frequencies_hz": [
+        70,
+        80
+      ],
+      "curl": [
+        false
+      ]
+    },
+    "hetsi": {
+      "enabled": true,
+      "frequencies_hz": [
+        70,
+        80
+      ],
+      "hetsi_path": "hetsi",
+      "epochs": 500,
+      "batch_size": 2048,
+      "learning_rate": 0.001,
+      "lr_decay": 0.99,
+      "l1": 0.1,
+      "rff_scale": 200,
+      "hidden_layers": [
+        512,
+        512,
+        512,
+        512
+      ],
+      "eps_dyn": 0.001,
+      "seeds": [
+        0
+      ],
+      "modes": [
+        "single"
+      ],
+      "device": "auto"
+    },
+    "rho_kg_m3": 1000.0,
+    "spacing_mm_xyz": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "viscosity_pa_s": 1.0,
+    "ahi_mask_frac": 0.001,
+    "ahi_node_window": 9,
+    "save_maps": true,
+    "save_plots": true,
+    "plot_slice_z": 5
+  },
+  "preprocessing": {
+    "offset_strategy": "none",
+    "polynomial_degree": 1,
+    "phase_offset_rad": null,
+    "noise_mode": "snr",
+    "noise_level": 30,
+    "noise_seed": 0,
+    "filter": "gaussian",
+    "gaussian_sigma_vox": 1.0,
+    "spacing_mm_xyz": [
+      1.0,
+      1.0,
+      1.0
+    ]
+  },
+  "method": {
+    "method": "hetsi",
+    "frequency_hz": 80,
+    "order": 2,
+    "edge": "shifted",
+    "train_seed": 0
+  },
+  "frequency_index": 3,
+  "runtime_s": 642.6691365999868,
+  "preprocessing_diagnostics": {
+    "frequency_values_hz": [
+      50,
+      60,
+      70,
+      80,
+      90,
+      100
+    ],
+    "frequency_axis_retained": true,
+    "input_axis_order": [
+      "y",
+      "x",
+      "z",
+      "motion_direction",
+      "frequency"
+    ],
+    "output_axis_order": [
+      "frequency",
+      "x",
+      "y",
+      "z",
+      "component"
+    ],
+    "component_order": [
+      "x",
+      "y",
+      "z"
+    ],
+    "output_shape": [
+      6,
+      80,
+      100,
+      10,
+      3
+    ],
+    "spacing_mm_xyz": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "offset_strategy": "none",
+    "polynomial_degree": null,
+    "mean_offset_rms_before": 0.0004961793887640177,
+    "offset_rms_removed": 0.0,
+    "phase_offset_rad_removed": null,
+    "noise_mode": "snr",
+    "noise_level": 30,
+    "noise_seed": 0,
+    "noise_rms_added": 0.00018705278530437643,
+    "filter": "gaussian",
+    "gaussian_sigma_vox": 1.0,
+    "field_rms_after_preprocessing": 0.005783869727780269,
+    "displacement_units": "as supplied; no unit conversion or amplitude normalization applied"
+  },
+  "input_sha1": "70567509160fdc99451fe11ddb8d05d36070f3e7",
+  "metrics": {
+    "BG": {
+      "region": "BG",
+      "voxels": 54872,
+      "coverage_pct": 100.0,
+      "Gp_true_kPa": 3.0,
+      "Gp_median_kPa": 2.533480167388916,
+      "Gp_median_error_pct": -15.550661087036133,
+      "Gp_mse_kPa2": 1.2001245889449927,
+      "Gp_rmse_kPa": 1.0955019803473625,
+      "Gpp_true_kPa": 0.5026548245743669,
+      "Gpp_median_kPa": 0.3782866597175598,
+      "Gpp_median_error_pct": -24.742260250285742,
+      "Gpp_mse_kPa2": 0.7214731204215783,
+      "Gpp_rmse_kPa": 0.8493957384055905,
+      "Gp_ratio_to_bg": 1.0,
+      "Gp_cnr": NaN
+    },
+    "T1": {
+      "region": "T1",
+      "voxels": 2528,
+      "coverage_pct": 100.0,
+      "Gp_true_kPa": 10.0,
+      "Gp_median_kPa": 5.029732704162598,
+      "Gp_median_error_pct": -49.70267295837402,
+      "Gp_mse_kPa2": 25.987502094936207,
+      "Gp_rmse_kPa": 5.09779384586472,
+      "Gpp_true_kPa": 0.5026548245743669,
+      "Gpp_median_kPa": 0.6931188106536865,
+      "Gpp_median_error_pct": 37.89160608188707,
+      "Gpp_mse_kPa2": 3.6887676341423923,
+      "Gpp_rmse_kPa": 1.9206164724229542,
+      "Gp_ratio_to_bg": 1.9853057861328125,
+      "Gp_cnr": 2.5952394008636475
+    },
+    "T2": {
+      "region": "T2",
+      "voxels": 640,
+      "coverage_pct": 100.0,
+      "Gp_true_kPa": 10.0,
+      "Gp_median_kPa": 3.7902255058288574,
+      "Gp_median_error_pct": -62.097744941711426,
+      "Gp_mse_kPa2": 39.85440524583853,
+      "Gp_rmse_kPa": 6.31303455129453,
+      "Gpp_true_kPa": 0.5026548245743669,
+      "Gpp_median_kPa": -0.15619638562202454,
+      "Gpp_median_error_pct": -131.0742835810413,
+      "Gpp_mse_kPa2": 1.6268675551338319,
+      "Gpp_rmse_kPa": 1.2754871834455381,
+      "Gp_ratio_to_bg": 1.4960548877716064,
+      "Gp_cnr": 1.3065805435180664
+    },
+    "T3": {
+      "region": "T3",
+      "voxels": 224,
+      "coverage_pct": 100.0,
+      "Gp_true_kPa": 10.0,
+      "Gp_median_kPa": 2.9648616313934326,
+      "Gp_median_error_pct": -70.35138368606567,
+      "Gp_mse_kPa2": 50.13700516248917,
+      "Gp_rmse_kPa": 7.080748912543727,
+      "Gpp_true_kPa": 0.5026548245743669,
+      "Gpp_median_kPa": -0.7069870233535767,
+      "Gpp_median_error_pct": -240.6505993356837,
+      "Gpp_mse_kPa2": 1.491588898051108,
+      "Gpp_rmse_kPa": 1.2213062261575138,
+      "Gp_ratio_to_bg": 1.1702722311019897,
+      "Gp_cnr": 0.4484875202178955
+    },
+    "T4": {
+      "region": "T4",
+      "voxels": 104,
+      "coverage_pct": 100.0,
+      "Gp_true_kPa": 10.0,
+      "Gp_median_kPa": 2.114922285079956,
+      "Gp_median_error_pct": -78.85077714920044,
+      "Gp_mse_kPa2": 62.92691789375088,
+      "Gp_rmse_kPa": 7.932648857333273,
+      "Gpp_true_kPa": 0.5026548245743669,
+      "Gpp_median_kPa": 0.11903409659862518,
+      "Gpp_median_error_pct": -76.31891891231331,
+      "Gpp_mse_kPa2": 0.22059786248653615,
+      "Gpp_rmse_kPa": 0.46967846713101097,
+      "Gp_ratio_to_bg": 0.8347893357276917,
+      "Gp_cnr": 0.43515545129776
+    }
+  }
+}
